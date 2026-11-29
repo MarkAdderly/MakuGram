@@ -308,6 +308,7 @@ jobs:
           cd Telegram/build/docker/centos_env
           DOCKERFILE=$(DEBUG= LTO= python3 gen_dockerfile.py)
           echo "$DOCKERFILE" > Dockerfile
+          echo 'RUN (dnf upgrade -y expat || yum update -y expat) && ldconfig' >> Dockerfile
           rm -rf __pycache__
 
       - name: Free up disk space
@@ -368,6 +369,7 @@ jobs:
             -u $(id -u) \
             -v $PWD:/usr/src/tdesktop \
             -e CONFIG=Release \
+            -e LD_PRELOAD=/usr/lib64/libexpat.so.1 \
             $IMAGE_TAG \
             /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
             -D CMAKE_CONFIGURATION_TYPES=Release \
