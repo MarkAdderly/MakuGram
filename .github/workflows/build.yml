@@ -308,7 +308,7 @@ jobs:
           cd Telegram/build/docker/centos_env
           DOCKERFILE=$(DEBUG= LTO= python3 gen_dockerfile.py)
           echo "$DOCKERFILE" > Dockerfile
-          echo 'RUN (dnf upgrade -y expat || yum update -y expat) && ldconfig' >> Dockerfile
+          printf '\nUSER root\nRUN (dnf upgrade -y expat || yum update -y expat) && ldconfig\n' >> Dockerfile
           rm -rf __pycache__
 
       - name: Free up disk space
