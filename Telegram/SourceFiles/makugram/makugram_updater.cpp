@@ -170,6 +170,7 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 	const auto nativeModulesSrc = psEscape(QDir::toNativeSeparators(modulesSrc));
 	const auto nativeModulesDst = psEscape(QDir::toNativeSeparators(modulesDst));
 	const auto nativeUpdateDir = psEscape(QDir::toNativeSeparators(updateDir));
+	const auto nativeWorkDir = psEscape(QDir::toNativeSeparators(cWorkingDir()));
 
 	QString modulesStep;
 	if (hasModulesSrc) {
@@ -191,13 +192,18 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 		"Move-Item -LiteralPath '%4' -Destination '%2' -Force; "
 		"%5"
 		"if (Test-Path -LiteralPath '%6') { Remove-Item -LiteralPath '%6' -Recurse -Force -ErrorAction SilentlyContinue }; "
-		"Start-Process -FilePath '%2'")
+		"if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { "
+		"Start-Process -FilePath 'explorer.exe' -ArgumentList ('\"' + '%2' + '\"') "
+		"} else { "
+		"Start-Process -FilePath '%2' -ArgumentList @('-workdir', '%7') "
+		"}")
 		.arg(quint64(GetCurrentProcessId()))
 		.arg(nativeCurrent)
 		.arg(nativeOld)
 		.arg(nativeNew)
 		.arg(modulesStep)
-		.arg(nativeUpdateDir);
+		.arg(nativeUpdateDir)
+		.arg(nativeWorkDir);
 
 	const auto utf16 = script.toStdWString();
 	const auto bytes = QByteArray(reinterpret_cast<const char*>(utf16.data()), int(utf16.size() * sizeof(wchar_t)));
