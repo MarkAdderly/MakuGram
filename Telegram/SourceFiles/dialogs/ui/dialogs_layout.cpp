@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_layout.h"
 #include "makugram/makugram_settings.h"
+#include "makugram/makugram_filter.h"
 
 #include "base/options.h"
 #include "base/unixtime.h"
@@ -1198,9 +1199,13 @@ void RowPainter::Paint(
 	const auto badgesState = entry->chatListBadgesState();
 	entry->chatListPreloadData(); // Allow chat list message resolve.
 	const auto canonicalItem = entry->chatListMessage();
-	const auto item = history
+	const auto rawItem = history
 		? history->chatListPreviewMessage()
 		: canonicalItem;
+	const auto isHiddenPreview = rawItem
+		&& (MakuGram::IsFullHiddenMessageHidden(rawItem)
+			|| (rawItem->from() && MakuGram::IsUserHidden(rawItem->from())));
+	const auto item = isHiddenPreview ? nullptr : rawItem;
 	const auto cloudDraft = [&]() -> const Data::Draft*{
 		if (!thread) {
 			return nullptr;
@@ -1284,7 +1289,7 @@ void RowPainter::Paint(
 				color,
 				context.now)
 			: false;
-		const auto view = actionWasPainted
+		const auto view = (actionWasPainted || !item)
 			? nullptr
 			: thread
 			? &thread->lastItemDialogsView()

@@ -39,6 +39,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_controller.h"
 #include "info/info_memento.h"
 #include "lang/lang_keys.h"
+#include "makugram/makugram_lang.h"
+#include "makugram/makugram_settings.h"
 #include "main/main_session.h"
 #include "mainwidget.h"
 #include "mainwindow.h"
@@ -124,6 +126,7 @@ TopBarWidget::TopBarWidget(
 , _forward(this, tr::lng_selected_forward(), st::defaultActiveButton)
 , _sendNow(this, tr::lng_selected_send_now(), st::defaultActiveButton)
 , _delete(this, tr::lng_selected_delete(), st::defaultActiveButton)
+, _ban(this, MakuGram::Tr::Value(QString::fromUtf8("Забанить"), u"Ban"_q), st::defaultActiveButton)
 , _back(this, st::historyTopBarBack)
 , _cancelChoose(this, st::topBarCloseChoose)
 , _call(this, st::topBarCall)
@@ -139,6 +142,7 @@ TopBarWidget::TopBarWidget(
 	_forward->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
 	_sendNow->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
 	_delete->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
+	_ban->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
 
 	Lang::Updated(
 	) | rpl::on_next([=] {
@@ -151,6 +155,8 @@ TopBarWidget::TopBarWidget(
 	_sendNow->setWidthChangedCallback([=] { updateControlsGeometry(); });
 	_delete->setClickedCallback([=] { _deleteSelection.fire({}); });
 	_delete->setWidthChangedCallback([=] { updateControlsGeometry(); });
+	_ban->setClickedCallback([=] { _banSelection.fire({}); });
+	_ban->setWidthChangedCallback([=] { updateControlsGeometry(); });
 	_clear->setClickedCallback([=] { _clearSelection.fire({}); });
 	_call->setClickedCallback([=] { call({}); });
 	_call->setAcceptBoth(true, true);
@@ -939,6 +945,17 @@ void TopBarWidget::setActiveChat(
 			}, _activeChatLifetime);
 
 			if (const auto channel = peer->asChannel()) {
+				if (channel->isBroadcast()) {
+					const auto timer = _activeChatLifetime.make_state<base::Timer>([=] {
+						if (MakuGram::Settings::instance().autoRefreshChannelSubscribers()
+							&& isVisible()
+							&& (!channel->lastFullUpdate()
+								|| (crl::now() - channel->lastFullUpdate() >= 9500))) {
+							channel->updateFullForced();
+						}
+					});
+					timer->callEach(10000);
+				}
 				if (channel->canEditStories()
 					&& !channel->owner().stories().albumIdsCountKnown(
 						channel->id,
@@ -1170,19 +1187,26 @@ void TopBarWidget::updateControlsGeometry() {
 	const auto backButtonTop = selectedButtonsTop + st::topBarHeight;
 	auto buttonsLeft = st::topBarActionSkip
 		+ (_controller->adaptive().isOneColumn() ? 0 : st::lineWidth);
+	const auto visibleCount = (_forward->isHidden() ? 0 : 1)
+		+ (_sendNow->isHidden() ? 0 : 1)
+		+ (_delete->isHidden() ? 0 : 1)
+		+ (_ban->isHidden() ? 0 : 1);
+	const auto countForLayout = std::max(visibleCount, 1);
 	auto buttonsWidth = (_forward->isHidden() ? 0 : _forward->contentWidth())
 		+ (_sendNow->isHidden() ? 0 : _sendNow->contentWidth())
 		+ (_delete->isHidden() ? 0 : _delete->contentWidth())
+		+ (_ban->isHidden() ? 0 : _ban->contentWidth())
 		+ _clear->width();
-	buttonsWidth += buttonsLeft + st::topBarActionSkip * 3;
+	buttonsWidth += buttonsLeft + st::topBarActionSkip * (countForLayout + 1);
 
 	auto widthLeft = std::min(
 		width() - buttonsWidth,
-		-2 * st::defaultActiveButton.width);
-	auto buttonFullWidth = std::min(-(widthLeft / 2), 0);
+		-countForLayout * st::defaultActiveButton.width);
+	auto buttonFullWidth = std::min(-(widthLeft / countForLayout), 0);
 	_forward->setFullWidth(buttonFullWidth);
 	_sendNow->setFullWidth(buttonFullWidth);
 	_delete->setFullWidth(buttonFullWidth);
+	_ban->setFullWidth(buttonFullWidth);
 
 	selectedButtonsTop += (height() - _forward->height()) / 2;
 
@@ -1197,6 +1221,11 @@ void TopBarWidget::updateControlsGeometry() {
 	}
 
 	_delete->moveToLeft(buttonsLeft, selectedButtonsTop);
+	if (!_delete->isHidden()) {
+		buttonsLeft += _delete->width() + st::topBarActionSkip;
+	}
+
+	_ban->moveToLeft(buttonsLeft, selectedButtonsTop);
 	{
 		const auto large = st::topBarActionButtonLargeRadius;
 		const auto &buttonSt = st::defaultActiveButton;
@@ -1207,6 +1236,7 @@ void TopBarWidget::updateControlsGeometry() {
 			_forward.data(),
 			_sendNow.data(),
 			_delete.data(),
+			_ban.data(),
 		};
 		auto first = (Ui::RoundButton*)(nullptr);
 		auto last = (Ui::RoundButton*)(nullptr);
@@ -1353,6 +1383,7 @@ void TopBarWidget::updateControlsVisibility() {
 	_delete->setVisible(_canDelete && visible);
 	_forward->setVisible(_canForward && visible);
 	_sendNow->setVisible(_canSendNow && visible);
+	_ban->setVisible(_canBan && visible);
 
 
 	const auto isOneColumn = _controller->adaptive().isOneColumn();
@@ -1503,18 +1534,22 @@ void TopBarWidget::updateMembersShowArea() {
 
 bool TopBarWidget::showSelectedState() const {
 	return (_selectedCount > 0)
-		&& (_canDelete || _canForward || _canSendNow);
+		&& (_canDelete || _canForward || _canSendNow || _canBan);
 }
 
 void TopBarWidget::showSelected(SelectedState state) {
 	auto canDelete = (state.count > 0 && state.count == state.canDeleteCount);
 	auto canForward = (state.count > 0 && state.count == state.canForwardCount);
 	auto canSendNow = (state.count > 0 && state.count == state.canSendNowCount);
-	auto count = (!canDelete && !canForward && !canSendNow) ? 0 : state.count;
+	auto canBan = (state.count > 0 && state.canBanCount > 0);
+	auto count = (!canDelete && !canForward && !canSendNow && !canBan) ? 0 : state.count;
+	const auto canBanCount = canBan ? state.canBanCount : 0;
 	if (_selectedCount == count
 		&& _canDelete == canDelete
 		&& _canForward == canForward
-		&& _canSendNow == canSendNow) {
+		&& _canSendNow == canSendNow
+		&& _canBan == canBan
+		&& _canBanCount == canBanCount) {
 		return;
 	}
 	if (count == 0) {
@@ -1522,25 +1557,33 @@ void TopBarWidget::showSelected(SelectedState state) {
 		canDelete = _canDelete;
 		canForward = _canForward;
 		canSendNow = _canSendNow;
+		canBan = _canBan;
 	}
 
 	const auto wasSelectedState = showSelectedState();
 	const auto visibilityChanged = (_canDelete != canDelete)
 		|| (_canForward != canForward)
-		|| (_canSendNow != canSendNow);
+		|| (_canSendNow != canSendNow)
+		|| (_canBan != canBan);
 	_selectedCount = count;
 	_canDelete = canDelete;
 	_canForward = canForward;
 	_canSendNow = canSendNow;
+	_canBan = canBan;
+	if (count > 0) {
+		_canBanCount = canBanCount;
+	}
 	const auto nowSelectedState = showSelectedState();
 	if (nowSelectedState) {
 		_forward->setNumbersText(_selectedCount);
 		_sendNow->setNumbersText(_selectedCount);
 		_delete->setNumbersText(_selectedCount);
+		_ban->setNumbersText(_canBanCount > 0 ? _canBanCount : _selectedCount);
 		if (!wasSelectedState) {
 			_forward->finishNumbersAnimation();
 			_sendNow->finishNumbersAnimation();
 			_delete->finishNumbersAnimation();
+			_ban->finishNumbersAnimation();
 		}
 	}
 	if (visibilityChanged

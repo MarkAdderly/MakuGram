@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_stories.h"
 
+#include "makugram/makugram_settings.h"
+
 #include "apiwrap.h"
 #include "base/const_string.h"
 #include "base/unixtime.h"
@@ -1468,6 +1470,11 @@ void Stories::checkQuitPreventFinished() {
 }
 
 void Stories::sendMarkAsReadRequests() {
+	if (MakuGram::Settings::instance().ghostHideStoriesView()) {
+		_markReadTimer.cancel();
+		_markReadPending.clear();
+		return;
+	}
 	_markReadTimer.cancel();
 	for (auto i = begin(_markReadPending); i != end(_markReadPending);) {
 		const auto peerId = *i;
@@ -1484,6 +1491,11 @@ void Stories::sendMarkAsReadRequests() {
 }
 
 void Stories::sendIncrementViewsRequests() {
+	if (MakuGram::Settings::instance().ghostHideStoriesView()) {
+		_incrementViewsTimer.cancel();
+		_incrementViewsPending.clear();
+		return;
+	}
 	if (_incrementViewsPending.empty()) {
 		return;
 	}

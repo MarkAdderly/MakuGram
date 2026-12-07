@@ -379,13 +379,20 @@ public:
 	[[nodiscard]] bool wasFullUpdated() const {
 		return (_lastFullUpdate != 0);
 	}
+	[[nodiscard]] crl::time lastFullUpdate() const {
+		return _lastFullUpdate;
+	}
 
 	[[nodiscard]] int nameVersion() const;
 	[[nodiscard]] const QString &name() const;
 	[[nodiscard]] const QString &shortName() const;
 	[[nodiscard]] const QString &topBarNameText() const;
+	[[nodiscard]] const QString &rawName() const {
+		return _name;
+	}
 
 	[[nodiscard]] QString username() const;
+	[[nodiscard]] QString rawUsername() const;
 	[[nodiscard]] QString editableUsername() const;
 	[[nodiscard]] const std::vector<QString> &usernames() const;
 	[[nodiscard]] bool isUsernameEditable(QString username) const;
@@ -404,6 +411,10 @@ public:
 	void setUserpicPhoto(const MTPPhoto &data);
 
 	void paintUserpic(
+		QPainter &p,
+		Ui::PeerUserpicView &view,
+		PaintUserpicContext context) const;
+	void paintRawUserpic(
 		QPainter &p,
 		Ui::PeerUserpicView &view,
 		PaintUserpicContext context) const;
@@ -443,6 +454,7 @@ public:
 	[[nodiscard]] Ui::PeerUserpicView activeUserpicView();
 	[[nodiscard]] Ui::PeerUserpicView createUserpicView();
 	[[nodiscard]] bool useEmptyUserpic(Ui::PeerUserpicView &view) const;
+	void invalidateEmptyUserpic();
 	[[nodiscard]] InMemoryKey userpicUniqueKey(Ui::PeerUserpicView &view) const;
 	[[nodiscard]] static QImage GenerateUserpicImage(
 		not_null<PeerData*> peer,
@@ -622,11 +634,16 @@ protected:
 		const QString &newUsername);
 	void updateUserpic(PhotoId photoId, MTP::DcId dcId, bool hasVideo);
 	void clearUserpic();
-	void invalidateEmptyUserpic();
 	void checkTrustedPayForMessage();
 
 private:
 	void fillNames();
+	void paintUserpicImpl(
+		QPainter &p,
+		Ui::PeerUserpicView &view,
+		PaintUserpicContext context,
+		bool allowHiddenMask) const;
+	[[nodiscard]] QImage *userpicCloudImageRaw(Ui::PeerUserpicView &view) const;
 	[[nodiscard]] not_null<Ui::EmptyUserpic*> ensureEmptyUserpic() const;
 	[[nodiscard]] virtual auto unavailableReasons() const
 		-> const std::vector<Data::UnavailableReason> &;
@@ -646,6 +663,7 @@ private:
 	PhotoId _userpicPhotoId = kUnknownPhotoId;
 
 	mutable std::unique_ptr<Ui::EmptyUserpic> _userpicEmpty;
+	mutable bool _userpicEmptyInaccessible = false;
 
 	Data::PeerNotifySettings _notify;
 

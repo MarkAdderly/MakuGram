@@ -527,6 +527,8 @@ private:
 	void addThemeEdit();
 	void addToggleNoForwards();
 	void addBlockUser();
+	void addToggleHiddenUser();
+	void addToggleFullHiddenUser();
 	void addBanFromChannel();
 	void addViewDiscussion();
 	void addDirectMessages();
@@ -1324,6 +1326,47 @@ void Filler::addBlockUser() {
 	if (user->blockStatus() == UserData::BlockStatus::Unknown) {
 		user->session().api().requestFullPeer(user);
 	}
+}
+
+void Filler::addToggleHiddenUser() {
+	const auto user = _peer->asUser();
+	if (!user
+		|| user->isInaccessible()
+		|| user->isSelf()
+		|| user->isRepliesChat()
+		|| user->isVerifyCodes()) {
+		return;
+	}
+	const auto isHidden = MakuGram::Settings::instance().isUserHidden(user);
+	const auto text = isHidden
+		? MakuGram::Tr::Get(QString::fromUtf8("Показать пользователя"), u"Unhide user"_q)
+		: MakuGram::Tr::Get(QString::fromUtf8("Скрыть пользователя"), u"Hide user"_q);
+	_addAction(text, [=] {
+		MakuGram::Settings::instance().toggleUserHidden(user);
+	}, isHidden ? &st::menuIconShowInChat : &st::menuIconSpoiler);
+}
+
+void Filler::addToggleFullHiddenUser() {
+	const auto user = _peer->asUser();
+	if (!user
+		|| user->isInaccessible()
+		|| user->isSelf()
+		|| user->isRepliesChat()
+		|| user->isVerifyCodes()) {
+		return;
+	}
+	const auto isFullHidden = MakuGram::Settings::instance().isUserFullHidden(user);
+	const auto text = isFullHidden
+		? MakuGram::Tr::Get(QString::fromUtf8("Вернуть пользователя"), u"Restore hidden user"_q)
+		: MakuGram::Tr::Get(QString::fromUtf8("Полностью скрыть пользователя"), u"Full hide user"_q);
+	const auto controller = _controller;
+	_addAction(text, [=] {
+		const auto willHide = !MakuGram::Settings::instance().isUserFullHidden(user);
+		MakuGram::Settings::instance().toggleUserFullHidden(user);
+		if (willHide && controller->activeChatCurrent().peer() == user) {
+			controller->clearSectionStack();
+		}
+	}, isFullHidden ? &st::menuIconShowInChat : &st::menuIconBlock);
 }
 
 void Filler::addBanFromChannel() {
@@ -2276,6 +2319,8 @@ void Filler::fillContextMenuActions() {
 		if (!user->isContact()) {
 			addBlockUser();
 		}
+		addToggleHiddenUser();
+		addToggleFullHiddenUser();
 	}
 	addBanFromChannel();
 	addClearHistory();
@@ -2351,6 +2396,8 @@ void Filler::fillProfileActions() {
 	addToggleNoForwards();
 	addToggleFolder();
 	addBlockUser();
+	addToggleHiddenUser();
+	addToggleFullHiddenUser();
 	addBanFromChannel();
 	addReport();
 	addLeaveChat();

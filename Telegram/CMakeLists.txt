@@ -2174,6 +2174,8 @@ PRIVATE
     makugram/makugram_lang.h
     makugram/settings_makugram.cpp
     makugram/settings_makugram.h
+    makugram/makugram_ban_tools.cpp
+    makugram/makugram_ban_tools.h
     settings/sections/settings_main.cpp
     settings/sections/settings_main.h
     settings/settings_recent_searches.cpp

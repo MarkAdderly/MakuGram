@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_list_widget.h"
 #include "history/history_inner_widget.h"
 #include "makugram/makugram_settings.h"
+#include "makugram/makugram_lang.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_peer_photo.h"
@@ -531,9 +532,10 @@ public:
 			selRect = QRect(contentRight - circleSide, row2Top + (badgeHeight - circleSide) / 2, circleSide, circleSide);
 
 			const auto count = _owner->makuSelectedCount();
+			const auto fwdPrefix = MakuGram::Tr::Get(QString::fromUtf8("Переслать"), u"Forward"_q);
 			const auto fwdText = (count == 0)
-				? QString::fromUtf8("Переслать")
-				: QString::fromUtf8("Переслать (%1)").arg(count);
+				? fwdPrefix
+				: QString("%1 (%2)").arg(fwdPrefix).arg(count);
 			const auto fwdWidth = font->width(fwdText) + 2 * padH;
 			fwdRect = QRect(selRect.left() - 8 - fwdWidth, row2Top, fwdWidth, badgeHeight);
 		}
@@ -591,9 +593,10 @@ protected:
 
 		if (!_forwardRect.isEmpty()) {
 			const auto count = _owner->makuSelectedCount();
+			const auto fwdPrefix = MakuGram::Tr::Get(QString::fromUtf8("Переслать"), u"Forward"_q);
 			const auto fwdText = (count == 0)
-				? QString::fromUtf8("Переслать")
-				: QString::fromUtf8("Переслать (%1)").arg(count);
+				? fwdPrefix
+				: QString("%1 (%2)").arg(fwdPrefix).arg(count);
 
 			const auto over = (_overForward || _downForward);
 			p.setPen(Qt::NoPen);

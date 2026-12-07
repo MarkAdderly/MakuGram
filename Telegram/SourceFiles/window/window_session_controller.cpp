@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_session_controller.h"
 
+#include "base/call_delayed.h"
+#include "makugram/makugram_updater.h"
+
 #include "api/api_cloud_password.h"
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
@@ -2111,6 +2114,14 @@ void SessionController::init() {
 	}, lifetime());
 	setupShortcuts();
 	setupScreenshotProtection();
+
+	static bool makuStartupUpdateChecked = false;
+	if (!makuStartupUpdateChecked) {
+		makuStartupUpdateChecked = true;
+		base::call_delayed(5000, this, [=] {
+			MakuGram::CheckForUpdates(this, /*silent=*/true);
+		});
+	}
 }
 
 void SessionController::setupScreenshotProtection() {

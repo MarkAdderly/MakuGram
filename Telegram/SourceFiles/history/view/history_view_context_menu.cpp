@@ -7,6 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_context_menu.h"
 
+#include "makugram/makugram_ban_tools.h"
+#include "makugram/makugram_filter.h"
+#include "makugram/makugram_lang.h"
+#include "makugram/makugram_settings.h"
+
 #include "api/api_attached_stickers.h"
 #include "api/api_editing.h"
 #include "api/api_global_privacy.h"
@@ -1238,6 +1243,41 @@ bool AddDeleteMessageAction(
 	return true;
 }
 
+void AddBanSelectedSendersAction(
+		not_null<Ui::PopupMenu*> menu,
+		const ContextMenuRequest &request,
+		not_null<ListWidget*> list) {
+	if (!request.overSelection || request.selectedItems.empty()) {
+		return;
+	}
+	const auto session = &request.navigation->session();
+	const auto owner = &session->data();
+	auto seen = base::flat_set<std::pair<PeerId, PeerId>>();
+	for (const auto &selected : request.selectedItems) {
+		const auto item = owner->message(selected.msgId);
+		if (!item || !MakuGram::CanBanMessageAuthor(item)) {
+			continue;
+		}
+		seen.emplace(item->history()->peer->id, item->from()->id);
+	}
+	if (seen.empty()) {
+		return;
+	}
+	const auto count = int(seen.size());
+	const auto text = MakuGram::Tr::Get(
+		QString::fromUtf8("Забанить авторов (%1) без удаления").arg(count),
+		u"Ban authors (%1) without deleting"_q.arg(count));
+	auto ids = ExtractIdsList(request.selectedItems);
+	const auto navigation = request.navigation;
+	menu->addAction(text, crl::guard(list, [=] {
+		MakuGram::ConfirmBanMessageSenders(
+			navigation,
+			session,
+			ids,
+			crl::guard(list, [=] { list->cancelSelection(); }));
+	}), &st::menuIconBlock);
+}
+
 void AddDeleteAction(
 		not_null<Ui::PopupMenu*> menu,
 		const ContextMenuRequest &request,
@@ -1245,6 +1285,7 @@ void AddDeleteAction(
 	if (!AddDeleteSelectedAction(menu, request, list)) {
 		AddDeleteMessageAction(menu, request, list);
 	}
+	AddBanSelectedSendersAction(menu, request, list);
 }
 
 void AddDownloadFilesAction(
@@ -1331,6 +1372,71 @@ void AddBlockSenderAction(
 				Box(Window::BlockSenderFromRepliesBox, controller, itemId));
 		}
 	}), &st::menuIconBlock);
+}
+
+void AddToggleHiddenUserAction(
+		not_null<Ui::PopupMenu*> menu,
+		const ContextMenuRequest &request,
+		not_null<ListWidget*> list) {
+	if (!request.selectedItems.empty()) {
+		return;
+	}
+	const auto item = request.item;
+	if (!item || item->isService()) {
+		return;
+	}
+	const auto user = item->from() ? item->from()->asUser() : nullptr;
+	if (!user
+		|| user->isInaccessible()
+		|| user->isSelf()
+		|| user->isRepliesChat()
+		|| user->isVerifyCodes()) {
+		return;
+	}
+	const auto isHidden = MakuGram::Settings::instance().isUserHidden(user);
+	const auto title = isHidden
+		? MakuGram::Tr::Get(QString::fromUtf8("Показать пользователя"), u"Unhide user"_q)
+		: MakuGram::Tr::Get(QString::fromUtf8("Скрыть пользователя"), u"Hide user"_q);
+	menu->addAction(title, [=] {
+		MakuGram::Settings::instance().toggleUserHidden(user);
+	}, isHidden ? &st::menuIconShowInChat : &st::menuIconSpoiler);
+}
+
+void AddToggleFullHiddenUserAction(
+		not_null<Ui::PopupMenu*> menu,
+		const ContextMenuRequest &request,
+		not_null<ListWidget*> list) {
+	if (!request.selectedItems.empty()) {
+		return;
+	}
+	const auto item = request.item;
+	if (!item || item->isService()) {
+		return;
+	}
+	const auto user = item->from() ? item->from()->asUser() : nullptr;
+	if (!user
+		|| user->isInaccessible()
+		|| user->isSelf()
+		|| user->isRepliesChat()
+		|| user->isVerifyCodes()) {
+		return;
+	}
+	const auto isFullHidden = MakuGram::Settings::instance().isUserFullHidden(user);
+	const auto title = isFullHidden
+		? MakuGram::Tr::Get(QString::fromUtf8("Вернуть пользователя"), u"Restore hidden user"_q)
+		: MakuGram::Tr::Get(QString::fromUtf8("Полностью скрыть пользователя"), u"Full hide user"_q);
+	const auto weakController = base::make_weak(list->controller());
+	menu->addAction(title, [=] {
+		const auto willHide = !MakuGram::Settings::instance().isUserFullHidden(user);
+		MakuGram::Settings::instance().toggleUserFullHidden(user);
+		if (willHide) {
+			if (const auto controller = weakController.get()) {
+				if (controller->activeChatCurrent().peer() == user) {
+					controller->clearSectionStack();
+				}
+			}
+		}
+	}, isFullHidden ? &st::menuIconShowInChat : &st::menuIconBlock);
 }
 
 bool AddClearSelectionAction(
@@ -1447,6 +1553,8 @@ void AddMessageActions(
 	AddSaveRichHtmlAction(menu, request, list);
 	AddReportAction(menu, request, list);
 	AddBlockSenderAction(menu, request, list);
+	AddToggleHiddenUserAction(menu, request, list);
+	AddToggleFullHiddenUserAction(menu, request, list);
 	if (request.item && request.selectedItems.empty()) {
 		AddEphemeralMessageActions(
 			menu,

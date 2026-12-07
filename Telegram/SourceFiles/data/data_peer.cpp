@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_peer.h"
 
+#include <unordered_map>
+#include <mutex>
+
 #include "api/api_chat_participants.h"
 #include "api/api_sensitive_content.h"
 #include "apiwrap.h"
@@ -39,6 +42,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "makugram/makugram_settings.h"
+#include "makugram/makugram_filter.h"
+#include "makugram/makugram_lang.h"
 #include "ui/boxes/confirm_box.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
@@ -364,11 +369,14 @@ void PeerData::updateNameDelayed(
 }
 
 not_null<Ui::EmptyUserpic*> PeerData::ensureEmptyUserpic() const {
-	if (!_userpicEmpty) {
-		const auto user = asUser();
+	const auto user = asUser();
+	const auto inaccessible = ((user && user->isInaccessible())
+		|| MakuGram::IsUserHidden(this));
+	if (!_userpicEmpty || _userpicEmptyInaccessible != inaccessible) {
+		_userpicEmptyInaccessible = inaccessible;
 		_userpicEmpty = std::make_unique<Ui::EmptyUserpic>(
 			Ui::EmptyUserpic::UserpicColor(colorIndex()),
-			((user && user->isInaccessible())
+			(inaccessible
 				? Ui::EmptyUserpic::InaccessibleName()
 				: name()));
 	}
@@ -417,7 +425,7 @@ void PeerData::setUserpicPhoto(const MTPPhoto &data) {
 	}
 }
 
-QImage *PeerData::userpicCloudImage(Ui::PeerUserpicView &view) const {
+QImage *PeerData::userpicCloudImageRaw(Ui::PeerUserpicView &view) const {
 	if (!_userpic.isCurrentView(view.cloud)) {
 		if (!_userpic.empty()) {
 			view.cloud = _userpic.createView();
@@ -439,22 +447,56 @@ QImage *PeerData::userpicCloudImage(Ui::PeerUserpicView &view) const {
 	return nullptr;
 }
 
+QImage *PeerData::userpicCloudImage(Ui::PeerUserpicView &view) const {
+	if (MakuGram::IsUserHidden(this)) {
+		return nullptr;
+	}
+	return userpicCloudImageRaw(view);
+}
+
 void PeerData::paintUserpic(
 		QPainter &p,
 		Ui::PeerUserpicView &view,
 		PaintUserpicContext context) const {
+	paintUserpicImpl(p, view, context, true);
+}
+
+void PeerData::paintRawUserpic(
+		QPainter &p,
+		Ui::PeerUserpicView &view,
+		PaintUserpicContext context) const {
+	paintUserpicImpl(p, view, context, false);
+}
+
+void PeerData::paintUserpicImpl(
+		QPainter &p,
+		Ui::PeerUserpicView &view,
+		PaintUserpicContext context,
+		bool allowHiddenMask) const {
 	if (const auto broadcast = monoforumBroadcast()) {
 		if (context.shape == Ui::PeerUserpicShape::Auto) {
 			context.shape = Ui::PeerUserpicShape::Monoforum;
 		}
-		broadcast->paintUserpic(p, view, context);
+		broadcast->paintUserpicImpl(p, view, context, allowHiddenMask);
 		return;
 	}
 	const auto size = context.size;
-	const auto cloud = userpicCloudImage(view);
+	const auto hiddenMasked = allowHiddenMask && MakuGram::IsUserHidden(this);
+	const auto cloud = hiddenMasked ? nullptr : userpicCloudImageRaw(view);
 	const auto ratio = style::DevicePixelRatio();
 	if (context.shape == Ui::PeerUserpicShape::Auto) {
 		context.shape = userpicShape();
+	}
+	if (!cloud && !allowHiddenMask && MakuGram::IsUserHidden(this)) {
+		Ui::EmptyUserpic(
+			Ui::EmptyUserpic::UserpicColor(colorIndex()),
+			rawName()).paintCircle(
+				p,
+				context.position.x(),
+				context.position.y(),
+				size,
+				size);
+		return;
 	}
 	Ui::ValidateUserpicCache(
 		view,
@@ -465,8 +507,23 @@ void PeerData::paintUserpic(
 
 	if (MakuGram::Settings::instance().streamerMode()) {
 		if (!view.cached.isNull()) {
-			auto blurred = view.cached;
-			MakuGram::BlurImageStrong(blurred);
+			static std::mutex blurMutex;
+			static std::unordered_map<qint64, QImage> blurredCache;
+			const auto key = view.cached.cacheKey();
+			auto blurred = [&]() -> QImage {
+				const auto lock = std::lock_guard(blurMutex);
+				const auto it = blurredCache.find(key);
+				return (it != blurredCache.end()) ? it->second : QImage();
+			}();
+			if (blurred.isNull()) {
+				blurred = view.cached;
+				MakuGram::BlurImageStrong(blurred);
+				const auto lock = std::lock_guard(blurMutex);
+				if (blurredCache.size() > 500) {
+					blurredCache.clear();
+				}
+				blurredCache[key] = blurred;
+			}
 			p.drawImage(QRect(context.position, QSize(size, size)), blurred);
 			return;
 		}
@@ -583,6 +640,9 @@ PhotoId PeerData::userpicPhotoId() const {
 }
 
 bool PeerData::userpicHasVideo() const {
+	if (MakuGram::IsUserHidden(this)) {
+		return false;
+	}
 	return _userpicHasVideo != 0;
 }
 
@@ -1387,6 +1447,9 @@ ChannelData *PeerData::broadcastMonoforum() const {
 }
 
 const QString &PeerData::topBarNameText() const {
+	if (MakuGram::IsUserHidden(this)) {
+		return MakuGram::HiddenUserName();
+	}
 	if (const auto to = migrateTo()) {
 		return to->topBarNameText();
 	} else if (const auto user = asUser()) {
@@ -1402,6 +1465,9 @@ int PeerData::nameVersion() const {
 }
 
 const QString &PeerData::name() const {
+	if (MakuGram::IsUserHidden(this)) {
+		return MakuGram::HiddenUserName();
+	}
 	if (const auto to = migrateTo()) {
 		return to->name();
 	} else if (const auto broadcast = monoforumBroadcast()) {
@@ -1411,6 +1477,9 @@ const QString &PeerData::name() const {
 }
 
 const QString &PeerData::shortName() const {
+	if (MakuGram::IsUserHidden(this)) {
+		return MakuGram::HiddenUserName();
+	}
 	if (const auto user = asUser()) {
 		return user->firstName.isEmpty() ? user->lastName : user->firstName;
 	} else if (const auto to = migrateTo()) {
@@ -1422,8 +1491,20 @@ const QString &PeerData::shortName() const {
 }
 
 QString PeerData::username() const {
+	if (MakuGram::IsUserHidden(this)) {
+		return QString();
+	}
 	if (const auto user = asUser()) {
 		return user->username();
+	} else if (const auto channel = asChannel()) {
+		return channel->username();
+	}
+	return QString();
+}
+
+QString PeerData::rawUsername() const {
+	if (const auto user = asUser()) {
+		return user->rawUsername();
 	} else if (const auto channel = asChannel()) {
 		return channel->username();
 	}

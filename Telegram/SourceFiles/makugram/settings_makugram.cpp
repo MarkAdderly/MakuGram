@@ -9,9 +9,16 @@ a custom Telegram Desktop client fork.
 #include "boxes/connection_box.h"
 
 #include "makugram/makugram_settings.h"
+#include "apiwrap.h"
 #include "base/event_filter.h"
 #include "core/click_handler_types.h"
+#include "core/version.h"
+#include "data/data_changes.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
 #include "lang/lang_keys.h"
+#include "main/main_session.h"
 #include "settings/sections/settings_main.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common_session.h"
@@ -21,13 +28,21 @@ a custom Telegram Desktop client fork.
 #include "styles/style_layers.h"
 #include "ui/basic_click_handlers.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/empty_userpic.h"
 #include "ui/layers/generic_box.h"
+#include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include <QtCore/QDateTime>
+#include <QtCore/QHash>
+#include <QtCore/QPointer>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QSet>
+#include <QtGui/QPainterPath>
 
 namespace Settings {
 namespace {
@@ -50,6 +65,17 @@ constexpr auto kBoxMaxHeight = 690;
 		st.height = 46;
 		st.textTop = 13;
 		st.style = st::semiboldTextStyle;
+		return st;
+	}();
+	return result;
+}
+
+[[nodiscard]] const style::RoundButton &AddPlusButtonStyle() {
+	static auto result = [] {
+		auto st = st::defaultActiveButton;
+		st.height = 36;
+		st.width = 36;
+		st.padding = QMargins();
 		return st;
 	}();
 	return result;
@@ -105,7 +131,7 @@ private:
 	void setupContent();
 };
 
-void AddCheckboxRow(
+Ui::Checkbox *AddCheckboxRow(
 		not_null<Ui::GenericBox*> box,
 		rpl::producer<QString> title,
 		bool checked,
@@ -153,6 +179,7 @@ void AddCheckboxRow(
 			return base::EventFilterResult::Continue;
 		});
 	}
+	return cb;
 }
 
 void ShowSpamFilterBox(not_null<Window::SessionController*> controller) {
@@ -236,6 +263,635 @@ void ShowSpamFilterBox(not_null<Window::SessionController*> controller) {
 				QString::fromUtf8("Настройки сохранены"),
 				u"Settings saved"_q));
 		});
+		box->addButton(tr::lng_cancel(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+struct HiddenUsersBoxConfig {
+	rpl::producer<QString> title;
+	rpl::producer<QString> description;
+	bool showEnableToggle = false;
+	rpl::producer<QString> enableToggleTitle;
+	Fn<bool()> getEnabled;
+	Fn<void(bool)> setEnabled;
+	Fn<std::vector<HiddenUserEntry>()> getEntries;
+	Fn<void(const QString &)> addEntry;
+	Fn<void(const QString &)> removeEntry;
+	Fn<rpl::producer<bool>()> changes;
+};
+
+[[nodiscard]] QString NormalizeUserInputIdentifier(const QString &raw) {
+	auto clean = raw.trimmed();
+	if (clean.startsWith(u"https://t.me/"_q, Qt::CaseInsensitive)) {
+		clean = clean.mid(13);
+	} else if (clean.startsWith(u"http://t.me/"_q, Qt::CaseInsensitive)) {
+		clean = clean.mid(12);
+	} else if (clean.startsWith(u"t.me/"_q, Qt::CaseInsensitive)) {
+		clean = clean.mid(5);
+	}
+	if (clean.startsWith('@')) {
+		clean = clean.mid(1);
+	}
+	const auto slash = clean.indexOf('/');
+	if (slash > 0) {
+		clean = clean.left(slash);
+	}
+	clean = clean.trimmed();
+	if (clean.isEmpty()) {
+		return QString();
+	}
+	bool ok = false;
+	if (const auto id = clean.toULongLong(&ok); ok && id > 0) {
+		return QString::number(id);
+	}
+	static const auto kUsernameRx = QRegularExpression(u"^[a-zA-Z0-9_]{3,64}$"_q);
+	if (kUsernameRx.match(clean).hasMatch()) {
+		return '@' + clean.toLower();
+	}
+	return QString();
+}
+
+[[nodiscard]] PeerData *ResolveLocalPeer(
+		not_null<Main::Session*> session,
+		const QString &identifier) {
+	auto clean = identifier.trimmed().toLower();
+	if (clean.startsWith('@')) {
+		clean.remove(0, 1);
+	}
+	if (clean.isEmpty()) {
+		return nullptr;
+	}
+	bool ok = false;
+	if (const auto rawId = clean.toULongLong(&ok); ok && rawId > 0) {
+		if (const auto user = session->data().userLoaded(UserId(rawId))) {
+			return user;
+		}
+		return session->data().peerLoaded(PeerId(rawId));
+	}
+	return session->data().peerByUsername(clean);
+}
+
+void ShowHiddenUsersManagerBox(
+		not_null<Window::SessionController*> controller,
+		HiddenUsersBoxConfig config) {
+	const auto sharedConfig = std::make_shared<HiddenUsersBoxConfig>(std::move(config));
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(std::move(sharedConfig->title));
+
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				std::move(sharedConfig->description),
+				st::boxDividerLabel),
+			style::margins(
+				st::boxRowPadding.left(),
+				4,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip),
+			style::al_justify);
+
+		if (sharedConfig->showEnableToggle) {
+			AddCheckboxRow(
+				box,
+				std::move(sharedConfig->enableToggleTitle),
+				sharedConfig->getEnabled(),
+				[=](bool checked) {
+					sharedConfig->setEnabled(checked);
+				});
+		}
+
+		const auto inputRow = box->addRow(
+			object_ptr<Ui::RpWidget>(box),
+			style::margins(
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		const auto field = Ui::CreateChild<Ui::InputField>(
+			inputRow,
+			st::defaultInputField,
+			Tr::Value(
+				QString::fromUtf8("Введите @username или user_id..."),
+				u"Enter @username or user_id..."_q));
+		field->setFocus();
+
+		const auto addBtn = Ui::CreateChild<Ui::RoundButton>(
+			inputRow,
+			rpl::single(QString()),
+			AddPlusButtonStyle());
+		addBtn->setFullRadius(true);
+
+		constexpr auto kAddBtnSize = 36;
+		const auto plusIcon = Ui::CreateChild<Ui::RpWidget>(addBtn);
+		plusIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
+		plusIcon->resize(kAddBtnSize, kAddBtnSize);
+		plusIcon->paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(plusIcon);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(QPen(st::activeButtonFg->c, 2.0, Qt::SolidLine, Qt::RoundCap));
+			const auto cx = plusIcon->width() / 2.0;
+			const auto cy = plusIcon->height() / 2.0;
+			constexpr auto kArm = 6.0;
+			p.drawLine(QPointF(cx - kArm, cy), QPointF(cx + kArm, cy));
+			p.drawLine(QPointF(cx, cy - kArm), QPointF(cx, cy + kArm));
+		}, plusIcon->lifetime());
+		plusIcon->show();
+
+		const auto layoutInputRow = [=] {
+			const auto w = inputRow->width();
+			if (w <= 0) {
+				return;
+			}
+			const auto fieldWidth = std::max(80, w - kAddBtnSize - 10);
+			field->resizeToWidth(fieldWidth);
+			const auto rowHeight = std::max(field->height(), kAddBtnSize);
+			inputRow->resize(w, rowHeight);
+			field->moveToLeft(0, std::max(0, (rowHeight - field->height()) / 2));
+			addBtn->resize(kAddBtnSize, kAddBtnSize);
+			addBtn->moveToRight(0, std::max(0, (rowHeight - kAddBtnSize) / 2));
+			plusIcon->resize(kAddBtnSize, kAddBtnSize);
+		};
+		inputRow->widthValue() | rpl::on_next([=](int) {
+			layoutInputRow();
+		}, inputRow->lifetime());
+		field->heightValue() | rpl::on_next([=](int) {
+			layoutInputRow();
+		}, inputRow->lifetime());
+		layoutInputRow();
+
+		const auto cardsContainer = box->addRow(
+			object_ptr<Ui::VerticalLayout>(box),
+			QMargins());
+
+		const auto weakBox = QPointer<Ui::GenericBox>(box);
+		const auto weakCards = QPointer<Ui::VerticalLayout>(cardsContainer);
+		const auto resolveAttempted = std::make_shared<QSet<QString>>();
+		const auto rebuildPtr = std::make_shared<Fn<void()>>();
+
+		const auto session = &controller->session();
+		const auto requestResolveUsername = [=](const QString &usernameNoAt) {
+			const auto lower = usernameNoAt.toLower();
+			if (lower.isEmpty() || resolveAttempted->contains(lower)) {
+				return;
+			}
+			resolveAttempted->insert(lower);
+			session->api().request(MTPcontacts_ResolveUsername(
+				MTP_flags(0),
+				MTP_string(lower),
+				MTP_string(QString())
+			)).done([=](const MTPcontacts_ResolvedPeer &result) {
+				result.match([&](const MTPDcontacts_resolvedPeer &data) {
+					session->data().processUsers(data.vusers());
+					session->data().processChats(data.vchats());
+				});
+				if (weakBox && rebuildPtr && *rebuildPtr) {
+					(*rebuildPtr)();
+				}
+			}).send();
+		};
+
+		*rebuildPtr = [=] {
+			const auto container = weakCards.data();
+			if (!container) {
+				return;
+			}
+			container->clear();
+			const auto entries = sharedConfig->getEntries();
+			if (entries.empty()) {
+				container->add(
+					object_ptr<Ui::FlatLabel>(
+						container,
+						Tr::Value(
+							QString::fromUtf8("Список пуст. Добавьте пользователя по @username или user_id выше."),
+							u"The list is empty. Add a user by @username or user_id above."_q),
+						st::boxDividerLabel),
+					style::margins(
+						st::boxRowPadding.left(),
+						8,
+						st::boxRowPadding.right(),
+						12));
+				if (container->width() > 0) {
+					container->resizeToWidth(container->width());
+				}
+				return;
+			}
+
+			struct CardState {
+				Ui::PeerUserpicView userpic;
+			};
+
+			for (const auto &entry : entries) {
+				const auto idText = entry.identifier;
+				auto cleanKey = idText.trimmed().toLower();
+				if (cleanKey.startsWith('@')) {
+					cleanKey.remove(0, 1);
+				}
+				bool ok = false;
+				const auto numericId = cleanKey.toULongLong(&ok);
+				const auto isNumeric = (ok && numericId > 0);
+				if (!isNumeric && !ResolveLocalPeer(session, idText)) {
+					requestResolveUsername(cleanKey);
+				}
+
+				const auto card = container->add(
+					object_ptr<Ui::RpWidget>(container),
+					style::margins(
+						st::boxRowPadding.left(),
+						0,
+						st::boxRowPadding.right(),
+						8));
+				const auto state = card->lifetime().make_state<CardState>();
+				const auto &titleFont = st::semiboldTextStyle.font;
+				const auto &subFont = st::defaultTextStyle.font;
+				const auto &dateFont = st::boxDividerLabel.style.font;
+				constexpr auto kLineGap = 1;
+				const auto totalTextHeight = titleFont->height
+					+ kLineGap
+					+ subFont->height
+					+ kLineGap
+					+ dateFont->height;
+				const auto cardHeight = std::max(82, totalTextHeight + 14);
+				const auto titleTop = (cardHeight - totalTextHeight) / 2;
+				const auto subTop = titleTop + titleFont->height + kLineGap;
+				const auto dateTop = subTop + subFont->height + kLineGap;
+				card->resize(card->width(), cardHeight);
+
+				const auto removeBtn = Ui::CreateChild<Ui::IconButton>(
+					card,
+					st::boxTitleClose);
+				removeBtn->setCursor(style::cur_pointer);
+				removeBtn->show();
+				removeBtn->setClickedCallback([=] {
+					sharedConfig->removeEntry(idText);
+				});
+
+				card->sizeValue() | rpl::on_next([=](QSize s) {
+					removeBtn->moveToRight(
+						6,
+						std::max(0, (s.height() - removeBtn->height()) / 2));
+				}, card->lifetime());
+
+				card->paintRequest() | rpl::on_next([=] {
+					auto p = QPainter(card);
+					auto hq = PainterHighQualityEnabler(p);
+
+					QPainterPath path;
+					path.addRoundedRect(
+						QRectF(0, 0, card->width(), card->height()),
+						st::roundRadiusLarge,
+						st::roundRadiusLarge);
+					p.fillPath(path, st::boxDividerBg);
+
+					constexpr auto kAvatarSize = 42;
+					constexpr auto kAvatarLeft = 12;
+					const auto avatarTop = (card->height() - kAvatarSize) / 2;
+					const auto peer = ResolveLocalPeer(session, idText);
+
+					if (peer) {
+						peer->paintRawUserpic(p, state->userpic, {
+							.position = QPoint(kAvatarLeft, avatarTop),
+							.size = kAvatarSize,
+							.shape = Ui::PeerUserpicShape::Circle,
+						});
+					} else {
+						const auto fallbackLetter = cleanKey.isEmpty()
+							? u"?"_q
+							: cleanKey.left(1).toUpper();
+						Ui::EmptyUserpic(
+							Ui::EmptyUserpic::UserpicColor(qHash(cleanKey) % 8),
+							fallbackLetter).paintCircle(
+								p,
+								kAvatarLeft,
+								avatarTop,
+								kAvatarSize,
+								kAvatarSize);
+					}
+
+					const auto textLeft = kAvatarLeft + kAvatarSize + 12;
+					const auto textRight = card->width() - removeBtn->width() - 10;
+					const auto textWidth = std::max(40, textRight - textLeft);
+
+					QString titleLine;
+					QString subLine;
+					if (peer) {
+						const auto rawName = peer->rawName().trimmed();
+						const auto uname = peer->rawUsername().trimmed();
+						const auto rawPeerId = peer->id.value & PeerId::kChatTypeMask;
+						if (!rawName.isEmpty() && !uname.isEmpty()) {
+							titleLine = u"%1 (@%2)"_q.arg(rawName, uname);
+						} else if (!rawName.isEmpty()) {
+							titleLine = rawName;
+						} else if (!uname.isEmpty()) {
+							titleLine = u"@%1"_q.arg(uname);
+						} else {
+							titleLine = idText;
+						}
+						subLine = u"ID: %1"_q.arg(rawPeerId);
+					} else {
+						titleLine = isNumeric
+							? Tr::Get(QString::fromUtf8("Пользователь %1").arg(cleanKey), u"User %1"_q.arg(cleanKey))
+							: idText;
+						subLine = isNumeric
+							? u"ID: %1"_q.arg(cleanKey)
+							: idText;
+					}
+
+					const auto dateValue = (entry.addedAt > 0)
+						? QDateTime::fromSecsSinceEpoch(entry.addedAt).toString(u"dd.MM.yyyy"_q)
+						: Tr::Get(QString::fromUtf8("ранее"), u"earlier"_q);
+					const auto dateLine = Tr::Get(
+						QString::fromUtf8("Добавлено: %1").arg(dateValue),
+						u"Added: %1"_q.arg(dateValue));
+
+					p.setPen(st::windowBoldFg);
+					p.setFont(titleFont);
+					p.drawText(
+						textLeft,
+						titleTop + titleFont->ascent,
+						titleFont->elided(titleLine, textWidth));
+
+					p.setPen(st::windowSubTextFg);
+					p.setFont(subFont);
+					p.drawText(
+						textLeft,
+						subTop + subFont->ascent,
+						subFont->elided(subLine, textWidth));
+
+					p.setFont(dateFont);
+					p.drawText(
+						textLeft,
+						dateTop + dateFont->ascent,
+						dateFont->elided(dateLine, textWidth));
+				}, card->lifetime());
+			}
+
+			if (container->width() > 0) {
+				container->resizeToWidth(container->width());
+			}
+		};
+
+		const auto tryAdd = [=] {
+			const auto normalized = NormalizeUserInputIdentifier(field->getLastText());
+			if (normalized.isEmpty()) {
+				field->showError();
+				return;
+			}
+			auto cleanTarget = normalized.toLower();
+			if (cleanTarget.startsWith('@')) {
+				cleanTarget.remove(0, 1);
+			}
+			for (const auto &existing : sharedConfig->getEntries()) {
+				auto cleanExisting = existing.identifier.toLower();
+				if (cleanExisting.startsWith('@')) {
+					cleanExisting.remove(0, 1);
+				}
+				if (cleanExisting == cleanTarget) {
+					controller->showToast(Tr::Get(
+						QString::fromUtf8("Пользователь уже есть в списке"),
+						u"User is already in the list"_q));
+					field->setText(QString());
+					return;
+				}
+			}
+			sharedConfig->addEntry(normalized);
+			field->setText(QString());
+			field->setFocus();
+			if (!normalized.startsWith('@')) {
+				return;
+			}
+			if (!ResolveLocalPeer(session, normalized)) {
+				requestResolveUsername(normalized.mid(1));
+			}
+		};
+
+		addBtn->setClickedCallback(tryAdd);
+		field->submits() | rpl::on_next(tryAdd, field->lifetime());
+
+		sharedConfig->changes() | rpl::on_next([=] {
+			if (*rebuildPtr) {
+				(*rebuildPtr)();
+			}
+		}, box->lifetime());
+
+		const auto updateCards = [=] {
+			if (const auto container = weakCards.data()) {
+				for (const auto child : container->children()) {
+					if (const auto w = qobject_cast<QWidget*>(child)) {
+						w->update();
+					}
+				}
+			}
+		};
+
+		session->downloaderTaskFinished() | rpl::on_next([=] {
+			updateCards();
+		}, box->lifetime());
+
+		session->changes().peerUpdates(
+			Data::PeerUpdate::Flag::Name
+				| Data::PeerUpdate::Flag::Photo
+				| Data::PeerUpdate::Flag::Username
+		) | rpl::on_next([=] {
+			updateCards();
+		}, box->lifetime());
+
+		(*rebuildPtr)();
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowHiddenUsersBox(not_null<Window::SessionController*> controller) {
+	ShowHiddenUsersManagerBox(controller, {
+		.title = Tr::Value(
+			QString::fromUtf8("Скрытые пользователи"),
+			u"Hidden Users"_q),
+		.description = Tr::Value(
+			QString::fromUtf8(
+				"Сообщения от этих пользователей будут отображаться с именем \"Скрытый пользователь\", с аватаркой удалённого аккаунта, а текст и медиа будут спрятаны под спойлер (без блокировки в Telegram)."),
+			u"Messages from these users will appear as \"Hidden User\" with a deleted account avatar, and their text and media will be hidden under a spoiler (without blocking them in Telegram)."_q),
+		.showEnableToggle = false,
+		.getEntries = [] {
+			return MakuGram::Settings::instance().hiddenUsersEntries();
+		},
+		.addEntry = [](const QString &id) {
+			MakuGram::Settings::instance().addHiddenUser(id);
+		},
+		.removeEntry = [](const QString &id) {
+			MakuGram::Settings::instance().removeHiddenUser(id);
+		},
+		.changes = [] {
+			return MakuGram::Settings::instance().hiddenUsersChanges();
+		},
+	});
+}
+
+void ShowFullHiddenUsersBox(not_null<Window::SessionController*> controller) {
+	ShowHiddenUsersManagerBox(controller, {
+		.title = Tr::Value(
+			QString::fromUtf8("Полностью скрытые пользователи"),
+			u"Full-Hidden Users"_q),
+		.description = Tr::Value(
+			QString::fromUtf8(
+				"Эти пользователи полностью исчезнут из списка чатов, поиска и списка участников, а их сообщения, статусы набора текста и уведомления вообще не будут отображаться (без блокировки в Telegram)."),
+			u"These users will completely disappear from the chat list, search, and member lists, and their messages, typing indicators, and notifications will not be displayed at all (without blocking them in Telegram)."_q),
+		.showEnableToggle = false,
+		.getEntries = [] {
+			return MakuGram::Settings::instance().fullHiddenUsersEntries();
+		},
+		.addEntry = [](const QString &id) {
+			MakuGram::Settings::instance().addFullHiddenUser(id);
+		},
+		.removeEntry = [](const QString &id) {
+			MakuGram::Settings::instance().removeFullHiddenUser(id);
+		},
+		.changes = [] {
+			return MakuGram::Settings::instance().fullHiddenUsersChanges();
+		},
+	});
+}
+
+void ShowNewbiePeriodBox(
+		not_null<Window::SessionController*> controller,
+		Fn<void()> onSaved = nullptr) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Период статуса \"Новичок\""),
+			u"Newbie status period"_q));
+
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				Tr::Value(
+					QString::fromUtf8(
+						"Выберите срок пребывания в чате, в течение которого участник считается новичком, или укажите своё количество дней:"),
+					u"Choose how long a member is considered a newbie after joining a chat, or enter a custom number of days:"_q),
+				st::boxLabel),
+			st::boxRowPadding);
+
+		struct Preset {
+			int days;
+			QString ru;
+			QString en;
+		};
+		const std::vector<Preset> presets = {
+			{ 1, QString::fromUtf8("1 день"), u"1 day"_q },
+			{ 7, QString::fromUtf8("7 дней (1 неделя)"), u"7 days (1 week)"_q },
+			{ 14, QString::fromUtf8("14 дней (2 недели)"), u"14 days (2 weeks)"_q },
+			{ 30, QString::fromUtf8("30 дней (1 месяц)"), u"30 days (1 month)"_q },
+			{ 90, QString::fromUtf8("90 дней (3 месяца)"), u"90 days (3 months)"_q },
+			{ 180, QString::fromUtf8("180 дней (полгода)"), u"180 days (6 months)"_q },
+			{ 365, QString::fromUtf8("365 дней (1 год)"), u"365 days (1 year)"_q },
+			{ 0, QString::fromUtf8("Свой срок (в днях)"), u"Custom period (days)"_q },
+		};
+
+		const auto currentDays = MakuGram::Settings::instance().newbiePeriodDays();
+		auto initialGroup = 0;
+		for (const auto &p : presets) {
+			if (p.days > 0 && p.days == currentDays) {
+				initialGroup = p.days;
+				break;
+			}
+		}
+
+		const auto group = std::make_shared<Ui::RadiobuttonGroup>(initialGroup);
+		const auto syncing = std::make_shared<bool>(false);
+
+		box->addSkip(st::boxMediumSkip);
+		for (const auto &p : presets) {
+			const auto radio = box->addRow(
+				object_ptr<Ui::Radiobutton>(
+					box,
+					group,
+					p.days,
+					Tr::Get(p.ru, p.en),
+					st::defaultBoxCheckbox),
+				style::margins(
+					st::boxRowPadding.left(),
+					4,
+					st::boxRowPadding.right(),
+					4));
+			radio->setCursor(style::cur_pointer);
+		}
+
+		const auto customField = box->addRow(
+			object_ptr<Ui::InputField>(
+				box,
+				st::defaultInputField,
+				Tr::Value(
+					QString::fromUtf8("Количество дней (1-36500)"),
+					u"Number of days (1-36500)"_q),
+				QString::number(currentDays)),
+			style::margins(
+				st::boxRowPadding.left(),
+				st::boxMediumSkip,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+
+		group->setChangedCallback([=](int value) {
+			if (*syncing) {
+				return;
+			}
+			*syncing = true;
+			if (value > 0) {
+				customField->setText(QString::number(value));
+			} else {
+				customField->setFocus();
+			}
+			*syncing = false;
+		});
+
+		customField->changes(
+		) | rpl::on_next([=] {
+			if (*syncing) {
+				return;
+			}
+			*syncing = true;
+			bool ok = false;
+			const auto typed = customField->getLastText().trimmed().toInt(&ok);
+			auto matched = 0;
+			if (ok && typed > 0) {
+				for (const auto &p : presets) {
+					if (p.days > 0 && p.days == typed) {
+						matched = p.days;
+						break;
+					}
+				}
+			}
+			group->setValue(matched);
+			*syncing = false;
+		}, customField->lifetime());
+
+		const auto saveAndClose = [=] {
+			auto days = group->current();
+			if (days <= 0) {
+				bool ok = false;
+				days = customField->getLastText().trimmed().toInt(&ok);
+				if (!ok || days < 1) {
+					customField->showError();
+					return;
+				}
+			}
+			MakuGram::Settings::instance().setNewbiePeriodDays(days);
+			if (onSaved) {
+				onSaved();
+			}
+			box->closeBox();
+			controller->showToast(Tr::Get(
+				QString::fromUtf8("Настройки сохранены"),
+				u"Settings saved"_q));
+		};
+
+		customField->submits() | rpl::on_next(saveAndClose, customField->lifetime());
+		box->addButton(tr::lng_settings_save(), saveAndClose);
 		box->addButton(tr::lng_cancel(), [=] {
 			box->closeBox();
 		});
@@ -379,19 +1035,6 @@ void ShowPrivacyBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
-				QString::fromUtf8("Не передавать статус набора текста"),
-				u"Do not send typing status"_q),
-			MakuGram::Settings::instance().hideTypingStatus(),
-			[=](bool checked) {
-				MakuGram::Settings::instance().setHideTypingStatus(checked);
-			},
-			Tr::Value(
-				QString::fromUtf8("Собеседники не будут видеть, когда вы печатаете текст или записываете голосовое/видеосообщение."),
-				u"Others will not see when you are typing or recording voice/video messages."_q));
-
-		AddCheckboxRow(
-			box,
-			Tr::Value(
 				QString::fromUtf8("Разрешить копирование и сохранение контента"),
 				u"Allow copying and saving protected content"_q),
 			MakuGram::Settings::instance().bypassRestrictedContent(),
@@ -497,6 +1140,19 @@ void ShowModerationBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
+				QString::fromUtf8("Массовый бан авторов выделенных сообщений"),
+				u"Mass ban authors of selected messages"_q),
+			MakuGram::Settings::instance().massBanSelectedMessages(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setMassBanSelectedMessages(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет кнопку бана в верхнюю панель и контекстное меню при выделении сообщений - позволяет забанить авторов очередью без удаления их сообщений."),
+				u"Adds a Ban button to the selection top bar and context menu to ban selected message authors without deleting their messages."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
 				QString::fromUtf8("Бейдж \"Новичок\" в чатах"),
 				u"\"Newbie\" badge in chats"_q),
 			MakuGram::Settings::instance().showNewbieBadge(),
@@ -504,8 +1160,34 @@ void ShowModerationBox(not_null<Window::SessionController*> controller) {
 				MakuGram::Settings::instance().setShowNewbieBadge(checked);
 			},
 			Tr::Value(
-				QString::fromUtf8("Отображать бейдж \"Новичок\" рядом с именем участников, состоящих в чате меньше 3 месяцев."),
-				u"Show \"Newbie\" badge next to members who joined the chat less than 3 months ago."_q));
+				QString::fromUtf8("Отображать бейдж \"Новичок\" рядом с именем участников, недавно вступивших в чат."),
+				u"Show \"Newbie\" badge next to members who recently joined the chat."_q),
+			0);
+
+		const auto newbieBtnText = [] {
+			const auto days = MakuGram::Settings::instance().newbiePeriodDays();
+			return Tr::Value(
+				QString::fromUtf8("Период новичка: %1 дн. (настроить)").arg(days),
+				u"Newbie period: %1 d. (configure)"_q.arg(days));
+		};
+		const auto newbiePeriodBtn = box->addRow(
+			object_ptr<Ui::RoundButton>(
+				box,
+				newbieBtnText(),
+				st::defaultBoxButton),
+			style::margins(
+				st::boxRowPadding.left(),
+				9,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		const auto weakNewbieBtn = QPointer<Ui::RoundButton>(newbiePeriodBtn);
+		newbiePeriodBtn->setClickedCallback([=] {
+			ShowNewbiePeriodBox(controller, [=] {
+				if (const auto btn = weakNewbieBtn.data()) {
+					btn->setText(newbieBtnText());
+				}
+			});
+		});
 
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
@@ -546,6 +1228,93 @@ void ShowProfileBox(not_null<Window::SessionController*> controller) {
 			Tr::Value(
 				QString::fromUtf8("Полностью скрывает истории пользователей и каналов: ободки на аватарках, верхнюю панель историй, раздел в профиле и в архиве."),
 				u"Completely hides user and channel stories: rings on avatars, top stories bar, profile and archive sections."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Автообновление счётчика подписчиков (10 сек)"),
+				u"Auto-refresh channel subscribers (10 sec)"_q),
+			MakuGram::Settings::instance().autoRefreshChannelSubscribers(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setAutoRefreshChannelSubscribers(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Автоматически обновляет количество подписчиков открытого канала в шапке и профиле каждые 10 секунд."),
+				u"Automatically refreshes the subscriber count of the open channel in the header and profile every 10 seconds."_q));
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowHiddenUsersCategoryBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Скрытие пользователей"),
+			u"Hidden Users"_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрытые пользователи (спойлер и маска)"),
+				u"Hidden users (spoiler and mask)"_q),
+			MakuGram::Settings::instance().hiddenUsersEnabled(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHiddenUsersEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Маскирует выбранных пользователей под именем \"Скрытый пользователь\" с аватаркой удалённого аккаунта, прячет их текст и медиа под спойлер и глушит уведомления (без блокировки в Telegram)."),
+				u"Masks selected users as \"Hidden User\" with a deleted account avatar, hides their text and media under a spoiler, and suppresses notifications (without blocking in Telegram)."_q),
+			0);
+
+		const auto hiddenUsersBtn = box->addRow(
+			object_ptr<Ui::RoundButton>(
+				box,
+				Tr::Value(
+					QString::fromUtf8("Настроить скрытых пользователей..."),
+					u"Configure hidden users..."_q),
+				st::defaultBoxButton),
+			style::margins(
+				st::boxRowPadding.left(),
+				9,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		hiddenUsersBtn->setClickedCallback([=] {
+			ShowHiddenUsersBox(controller);
+		});
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Полное скрытие пользователей (исчезновение)"),
+				u"Full hide users (vanish)"_q),
+			MakuGram::Settings::instance().fullHiddenUsersEnabled(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setFullHiddenUsersEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Полностью убирает выбранных пользователей из списка чатов, поиска и списка участников, а их сообщения, ответы, статусы набора и уведомления вообще не отображает (без блокировки в Telegram)."),
+				u"Completely removes selected users from the chat list, search, and member lists, and hides all their messages, replies, typing indicators, and notifications (without blocking in Telegram)."_q),
+			0);
+
+		const auto fullHiddenUsersBtn = box->addRow(
+			object_ptr<Ui::RoundButton>(
+				box,
+				Tr::Value(
+					QString::fromUtf8("Настроить полностью скрытых..."),
+					u"Configure full-hidden..."_q),
+				st::defaultBoxButton),
+			style::margins(
+				st::boxRowPadding.left(),
+				9,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		fullHiddenUsersBtn->setClickedCallback([=] {
+			ShowFullHiddenUsersBox(controller);
+		});
 
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
@@ -685,6 +1454,140 @@ void ShowAppearanceBox(not_null<Window::SessionController*> controller) {
 	}));
 }
 
+void ShowGhostModeBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Режим невидимки"),
+			u"Ghost Mode"_q));
+
+		const auto syncing = std::make_shared<bool>(false);
+		auto cbOnline = std::make_shared<QPointer<Ui::Checkbox>>();
+		auto cbRead = std::make_shared<QPointer<Ui::Checkbox>>();
+		auto cbTyping = std::make_shared<QPointer<Ui::Checkbox>>();
+		auto cbStories = std::make_shared<QPointer<Ui::Checkbox>>();
+		auto cbMaster = std::make_shared<QPointer<Ui::Checkbox>>();
+
+		const auto master = AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Включить полный режим невидимки"),
+				u"Enable full Ghost Mode"_q),
+			MakuGram::Settings::instance().ghostMode(),
+			[=](bool checked) {
+				if (*syncing) {
+					return;
+				}
+				*syncing = true;
+				auto &s = MakuGram::Settings::instance();
+				s.setGhostMode(checked);
+				s.setGhostHideOnline(checked);
+				s.setGhostMarkRead(checked);
+				s.setHideTypingStatus(checked);
+				s.setGhostHideStoriesView(checked);
+				if (const auto w = cbOnline->data()) w->setChecked(checked);
+				if (const auto w = cbRead->data()) w->setChecked(checked);
+				if (const auto w = cbTyping->data()) w->setChecked(checked);
+				if (const auto w = cbStories->data()) w->setChecked(checked);
+				*syncing = false;
+			},
+			Tr::Value(
+				QString::fromUtf8("Включает сразу все параметры невидимки ниже в один клик. Вы также можете настроить каждый пункт отдельно."),
+				u"Enables all Ghost Mode options below in one click. You can also toggle each option individually."_q));
+		*cbMaster = master;
+
+		const auto syncSubOptions = [=] {
+			auto &s = MakuGram::Settings::instance();
+			const auto onlineOn = cbOnline->data() && cbOnline->data()->checked();
+			const auto readOn = cbRead->data() && cbRead->data()->checked();
+			const auto typingOn = cbTyping->data() && cbTyping->data()->checked();
+			const auto storiesOn = cbStories->data() && cbStories->data()->checked();
+			const auto allOn = onlineOn && readOn && typingOn && storiesOn;
+			*syncing = true;
+			s.setGhostHideOnline(onlineOn);
+			s.setGhostMarkRead(readOn);
+			s.setHideTypingStatus(typingOn);
+			s.setGhostHideStoriesView(storiesOn);
+			if (s.ghostMode() != allOn) {
+				s.setGhostMode(allOn);
+			}
+			if (const auto m = cbMaster->data(); m && m->checked() != allOn) {
+				m->setChecked(allOn);
+			}
+			*syncing = false;
+		};
+
+		*cbOnline = AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Не передавать статус \"В сети\""),
+				u"Don't send \"Online\" status"_q),
+			MakuGram::Settings::instance().ghostHideOnline(),
+			[=](bool) {
+				if (*syncing) {
+					return;
+				}
+				syncSubOptions();
+			},
+			Tr::Value(
+				QString::fromUtf8("Собеседники всегда видят статус \"был(а) недавно\", даже когда окно активно или вы отправляете сообщения."),
+				u"Others always see \"last seen recently\", even while the window is active or when sending messages."_q));
+
+		*cbRead = AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Не отмечать сообщения прочитанными"),
+				u"Don't mark messages as read"_q),
+			MakuGram::Settings::instance().ghostMarkRead(),
+			[=](bool) {
+				if (*syncing) {
+					return;
+				}
+				syncSubOptions();
+			},
+			Tr::Value(
+				QString::fromUtf8("Входящие сообщения, голосовые и видеокружки остаются непрочитанными и непрослушанными на сервере."),
+				u"Incoming messages, voice messages, and video notes remain unread and unplayed on the server."_q));
+
+		*cbTyping = AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Не передавать статус набора текста"),
+				u"Don't send typing status"_q),
+			MakuGram::Settings::instance().hideTypingStatus(),
+			[=](bool) {
+				if (*syncing) {
+					return;
+				}
+				syncSubOptions();
+			},
+			Tr::Value(
+				QString::fromUtf8("Собеседники не будут видеть, когда вы печатаете текст, выбираете стикер или записываете голосовое/видеосообщение."),
+				u"Others will not see when you are typing, choosing a sticker, or recording a voice/video message."_q));
+
+		*cbStories = AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Анонимный просмотр историй"),
+				u"Anonymous story viewing"_q),
+			MakuGram::Settings::instance().ghostHideStoriesView(),
+			[=](bool) {
+				if (*syncing) {
+					return;
+				}
+				syncSubOptions();
+			},
+			Tr::Value(
+				QString::fromUtf8("Просмотр историй пользователей и каналов без отметки о просмотре и без попадания в список зрителей."),
+				u"View user and channel stories without sending read receipts or appearing in the viewer list."_q));
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
 void ShowStreamerModeBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setWidth(kBoxContentWidth);
@@ -703,8 +1606,8 @@ void ShowStreamerModeBox(not_null<Window::SessionController*> controller) {
 				MakuGram::Settings::instance().setStreamerMode(checked);
 			},
 			Tr::Value(
-				QString::fromUtf8("Скрывает номера телефонов, расчетную дату регистрации и числовой ID профилей, а также размывает все аватарки пользователей и каналов во всем приложении для защиты личных данных при записи видео, демонстрации экрана или стриминге."),
-				u"Hides phone numbers, estimated registration date, and profile IDs, and blurs all user and channel avatars across the app to protect personal data during streaming or screen recording."_q));
+				QString::fromUtf8("Скрывает номера телефонов и числовой ID профилей, а также размывает все аватарки пользователей и каналов во всём приложении для защиты личных данных при записи видео, демонстрации экрана или стриминге."),
+				u"Hides phone numbers and profile IDs, and blurs all user and channel avatars across the app to protect personal data during streaming or screen recording."_q));
 
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
@@ -724,8 +1627,8 @@ void ShowAboutBox(not_null<Window::SessionController*> controller) {
 			object_ptr<Ui::FlatLabel>(
 				box,
 				Tr::Value(
-					QString::fromUtf8("MakuGram - форк Telegram с расширенными возможностями модерации, приватности и удобства."),
-					u"MakuGram is a Telegram fork with advanced moderation, privacy, and convenience features."_q),
+					QString::fromUtf8("MakuGram - форк Telegram с расширенными возможностями модерации, приватности, скрытия пользователей и режимом невидимки."),
+					u"MakuGram is a Telegram fork with advanced moderation, privacy, hidden users, and Ghost Mode."_q),
 				st::boxLabel),
 			st::boxRowPadding);
 
@@ -735,8 +1638,12 @@ void ShowAboutBox(not_null<Window::SessionController*> controller) {
 			object_ptr<Ui::FlatLabel>(
 				box,
 				Tr::Value(
-					QString::fromUtf8("Версия: %1\nАвтор - Марк Аддерли").arg(MakuGram::kVersion),
-					QString::fromUtf8("Version: %1\nAuthor - Mark Adderly").arg(MakuGram::kVersion)),
+					QString::fromUtf8("Версия: %1 (Telegram Desktop %2)\nАвтор - Марк Аддерли\nОтдельная благодарность за новые функции - pon4ikisdonut (MakuGramR)")
+						.arg(MakuGram::kVersion)
+						.arg(AppVersionStr),
+					QString::fromUtf8("Version: %1 (Telegram Desktop %2)\nAuthor - Mark Adderly\nSpecial thanks for features & improvements - pon4ikisdonut (MakuGramR)")
+						.arg(MakuGram::kVersion)
+						.arg(AppVersionStr)),
 				st::boxLabel),
 			st::boxRowPadding);
 
@@ -873,21 +1780,28 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 		.title = Tr::Value(QString::fromUtf8("Приватность и безопасность"), u"Privacy & Security"_q),
 		.icon = { &st::menuIconLock },
 		.onClick = [=] { ShowPrivacyBox(controller); },
-		.keywords = { u"privacy"_q, u"typing"_q, u"copy"_q, u"delete"_q, u"phone"_q, u"blocked"_q, u"приватность"_q, u"тайпинг"_q, u"копирование"_q, u"удаление"_q, u"телефон"_q, u"номер"_q, u"блок"_q },
+		.keywords = { u"privacy"_q, u"copy"_q, u"delete"_q, u"phone"_q, u"blocked"_q, u"приватность"_q, u"копирование"_q, u"удаление"_q, u"телефон"_q, u"номер"_q, u"блок"_q },
 	});
 
 	builder.addButton({
 		.title = Tr::Value(QString::fromUtf8("Модерация чатов"), u"Chat Moderation"_q),
 		.icon = { &st::menuIconAdmin },
 		.onClick = [=] { ShowModerationBox(controller); },
-		.keywords = { u"moderation"_q, u"ban"_q, u"badge"_q, u"requests"_q, u"search"_q, u"бан"_q, u"новичок"_q, u"заявки"_q, u"модерация"_q, u"поиск"_q },
+		.keywords = { u"moderation"_q, u"ban"_q, u"badge"_q, u"requests"_q, u"search"_q, u"newbie"_q, u"period"_q, u"days"_q, u"бан"_q, u"новичок"_q, u"период"_q, u"заявки"_q, u"модерация"_q, u"поиск"_q },
 	});
 
 	builder.addButton({
 		.title = Tr::Value(QString::fromUtf8("Профиль и информация"), u"Profile & Info"_q),
 		.icon = { &st::menuIconProfile },
 		.onClick = [=] { ShowProfileBox(controller); },
-		.keywords = { u"id"_q, u"profile"_q, u"stories"_q, u"профиль"_q, u"айди"_q, u"сторис"_q, u"истории"_q },
+		.keywords = { u"id"_q, u"profile"_q, u"stories"_q, u"subscribers"_q, u"профиль"_q, u"айди"_q, u"сторис"_q, u"истории"_q, u"подписчики"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Скрытие пользователей"), u"Hidden Users"_q),
+		.icon = { &st::menuIconSpoiler },
+		.onClick = [=] { ShowHiddenUsersCategoryBox(controller); },
+		.keywords = { u"hidden"_q, u"hide"_q, u"spoiler"_q, u"vanish"_q, u"users"_q, u"скрытие"_q, u"скрытые"_q, u"спойлер"_q, u"пользователи"_q },
 	});
 
 	builder.addButton({
@@ -905,6 +1819,13 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 	});
 
 	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Режим невидимки"), u"Ghost Mode"_q),
+		.icon = { &st::menuIconStealth },
+		.onClick = [=] { ShowGhostModeBox(controller); },
+		.keywords = { u"ghost"_q, u"offline"_q, u"typing"_q, u"read"_q, u"stories"_q, u"невидимка"_q, u"призрак"_q, u"офлайн"_q, u"тайпинг"_q, u"прочитано"_q },
+	});
+
+	builder.addButton({
 		.title = Tr::Value(QString::fromUtf8("Режим стримера"), u"Streamer Mode"_q),
 		.icon = { &st::menuIconPermissions },
 		.onClick = [=] { ShowStreamerModeBox(controller); },
@@ -915,7 +1836,7 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 		.title = Tr::Value(QString::fromUtf8("О клиенте"), u"About MakuGram"_q),
 		.icon = { &st::menuIconInfo },
 		.onClick = [=] { ShowAboutBox(controller); },
-		.keywords = { u"about"_q, u"makugram"_q, u"version"_q, u"версия"_q, u"информация"_q },
+		.keywords = { u"about"_q, u"makugram"_q, u"version"_q, u"версия"_q, u"информация"_q, u"pon4ikisdonut"_q },
 	});
 
 	builder.addDivider();

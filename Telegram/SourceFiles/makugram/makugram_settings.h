@@ -7,10 +7,13 @@ a custom Telegram Desktop client fork.
 #include "rpl/event_stream.h"
 #include "rpl/producer.h"
 #include <QtCore/QString>
+#include <QtCore/QStringList>
+#include <QtCore/QMap>
 #include <QtCore/QRegularExpression>
 #include <vector>
 
 class QImage;
+class PeerData;
 
 namespace MakuGram {
 
@@ -33,6 +36,11 @@ struct SpamPattern {
 	QRegularExpression regex;
 };
 
+struct HiddenUserEntry {
+	QString identifier;
+	qint64 addedAt = 0;
+};
+
 [[nodiscard]] QString NormalizeRussianText(const QString &text);
 [[nodiscard]] QString RussianStem(const QString &word);
 [[nodiscard]] std::vector<QString> GenerateWordVariants(const QString &clean);
@@ -52,6 +60,14 @@ public:
 	[[nodiscard]] bool massJoinRequests() const;
 	void setMassJoinRequests(bool enabled);
 	[[nodiscard]] rpl::producer<bool> massJoinRequestsChanges() const;
+
+	[[nodiscard]] bool massBanSelectedMessages() const;
+	void setMassBanSelectedMessages(bool enabled);
+	[[nodiscard]] rpl::producer<bool> massBanSelectedMessagesChanges() const;
+
+	[[nodiscard]] bool autoRefreshChannelSubscribers() const;
+	void setAutoRefreshChannelSubscribers(bool enabled);
+	[[nodiscard]] rpl::producer<bool> autoRefreshChannelSubscribersChanges() const;
 
 	[[nodiscard]] bool alwaysZoomMediaToScreen() const;
 	void setAlwaysZoomMediaToScreen(bool enabled);
@@ -79,9 +95,29 @@ public:
 	void setShowNewbieBadge(bool enabled);
 	[[nodiscard]] rpl::producer<bool> showNewbieBadgeChanges() const;
 
+	[[nodiscard]] int newbiePeriodDays() const;
+	void setNewbiePeriodDays(int days);
+	[[nodiscard]] rpl::producer<int> newbiePeriodDaysChanges() const;
+
 	[[nodiscard]] bool showProfileDetails() const;
 	void setShowProfileDetails(bool enabled);
 	[[nodiscard]] rpl::producer<bool> showProfileDetailsChanges() const;
+
+	[[nodiscard]] bool ghostMode() const;
+	void setGhostMode(bool enabled);
+	[[nodiscard]] rpl::producer<bool> ghostModeChanges() const;
+
+	[[nodiscard]] bool ghostHideOnline() const;
+	void setGhostHideOnline(bool enabled);
+	[[nodiscard]] rpl::producer<bool> ghostHideOnlineChanges() const;
+
+	[[nodiscard]] bool ghostMarkRead() const;
+	void setGhostMarkRead(bool enabled);
+	[[nodiscard]] rpl::producer<bool> ghostMarkReadChanges() const;
+
+	[[nodiscard]] bool ghostHideStoriesView() const;
+	void setGhostHideStoriesView(bool enabled);
+	[[nodiscard]] rpl::producer<bool> ghostHideStoriesViewChanges() const;
 
 	[[nodiscard]] bool hideTypingStatus() const;
 	void setHideTypingStatus(bool enabled);
@@ -165,6 +201,36 @@ public:
 	void setCurrencyConverterTargets(const QString &targets);
 	[[nodiscard]] rpl::producer<QString> currencyConverterTargetsChanges() const;
 
+	[[nodiscard]] bool hiddenUsersEnabled() const;
+	void setHiddenUsersEnabled(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hiddenUsersEnabledChanges() const;
+
+	[[nodiscard]] QString hiddenUsersRaw() const;
+	void setHiddenUsersRaw(const QString &raw);
+	[[nodiscard]] QStringList hiddenUsersList() const;
+	[[nodiscard]] std::vector<HiddenUserEntry> hiddenUsersEntries() const;
+	void addHiddenUser(const QString &usernameOrId);
+	void removeHiddenUser(const QString &usernameOrId);
+	void toggleUserHidden(const PeerData *peer);
+	[[nodiscard]] bool isUserHidden(const PeerData *peer) const;
+	[[nodiscard]] bool isMentionHidden(const QString &usernameOrName, uint64 userId = 0) const;
+	[[nodiscard]] const QStringList &hiddenNamesList() const;
+	[[nodiscard]] rpl::producer<bool> hiddenUsersChanges() const;
+
+	[[nodiscard]] bool fullHiddenUsersEnabled() const;
+	void setFullHiddenUsersEnabled(bool enabled);
+	[[nodiscard]] rpl::producer<bool> fullHiddenUsersEnabledChanges() const;
+
+	[[nodiscard]] QString fullHiddenUsersRaw() const;
+	void setFullHiddenUsersRaw(const QString &raw);
+	[[nodiscard]] QStringList fullHiddenUsersList() const;
+	[[nodiscard]] std::vector<HiddenUserEntry> fullHiddenUsersEntries() const;
+	void addFullHiddenUser(const QString &usernameOrId);
+	void removeFullHiddenUser(const QString &usernameOrId);
+	void toggleUserFullHidden(const PeerData *peer);
+	[[nodiscard]] bool isUserFullHidden(const PeerData *peer) const;
+	[[nodiscard]] rpl::producer<bool> fullHiddenUsersChanges() const;
+
 private:
 	Settings();
 	~Settings() = default;
@@ -173,10 +239,14 @@ private:
 	Settings &operator=(const Settings &) = delete;
 
 	void parseSpamKeywords();
+	void parseHiddenUsers();
+	void parseFullHiddenUsers();
 
 	bool _hideMessagesFromBlocked = false;
 	bool _quickBanInRequests = false;
 	bool _massJoinRequests = true;
+	bool _massBanSelectedMessages = true;
+	bool _autoRefreshChannelSubscribers = true;
 	bool _alwaysZoomMediaToScreen = true;
 	bool _showExactTime = false;
 	bool _spamFilterEnabled = false;
@@ -185,7 +255,12 @@ private:
 	std::vector<QString> _spamKeywordsList;
 	std::vector<SpamPattern> _spamPatterns;
 	bool _showNewbieBadge = false;
+	int _newbiePeriodDays = 90;
 	bool _showProfileDetails = true;
+	bool _ghostMode = false;
+	bool _ghostHideOnline = false;
+	bool _ghostMarkRead = false;
+	bool _ghostHideStoriesView = false;
 	bool _hideTypingStatus = false;
 	bool _bypassRestrictedContent = false;
 	bool _showUnreadFilterButton = true;
@@ -206,17 +281,33 @@ private:
 	bool _streamerMode = false;
 	bool _currencyConverter = false;
 	QString _currencyConverterTargets = "USD,RUB,KZT";
+	bool _hiddenUsersEnabled = true;
+	QString _hiddenUsersRaw;
+	QStringList _hiddenUsers;
+	QStringList _hiddenNames;
+	QMap<QString, qint64> _hiddenUsersAddedAt;
+	bool _fullHiddenUsersEnabled = true;
+	QString _fullHiddenUsersRaw;
+	QStringList _fullHiddenUsers;
+	QMap<QString, qint64> _fullHiddenUsersAddedAt;
 
 	rpl::event_stream<bool> _hideMessagesFromBlockedChanges;
 	rpl::event_stream<bool> _quickBanInRequestsChanges;
 	rpl::event_stream<bool> _massJoinRequestsChanges;
+	rpl::event_stream<bool> _massBanSelectedMessagesChanges;
+	rpl::event_stream<bool> _autoRefreshChannelSubscribersChanges;
 	rpl::event_stream<bool> _alwaysZoomMediaToScreenChanges;
 	rpl::event_stream<bool> _showExactTimeChanges;
 	rpl::event_stream<bool> _spamFilterEnabledChanges;
 	rpl::event_stream<bool> _filterSpamInSearchChanges;
 	rpl::event_stream<QString> _spamKeywordsChanges;
 	rpl::event_stream<bool> _showNewbieBadgeChanges;
+	rpl::event_stream<int> _newbiePeriodDaysChanges;
 	rpl::event_stream<bool> _showProfileDetailsChanges;
+	rpl::event_stream<bool> _ghostModeChanges;
+	rpl::event_stream<bool> _ghostHideOnlineChanges;
+	rpl::event_stream<bool> _ghostMarkReadChanges;
+	rpl::event_stream<bool> _ghostHideStoriesViewChanges;
 	rpl::event_stream<bool> _hideTypingStatusChanges;
 	rpl::event_stream<bool> _bypassRestrictedContentChanges;
 	rpl::event_stream<bool> _showUnreadFilterButtonChanges;
@@ -237,6 +328,10 @@ private:
 	rpl::event_stream<bool> _streamerModeChanges;
 	rpl::event_stream<bool> _currencyConverterChanges;
 	rpl::event_stream<QString> _currencyConverterTargetsChanges;
+	rpl::event_stream<bool> _hiddenUsersEnabledChanges;
+	rpl::event_stream<bool> _hiddenUsersChanges;
+	rpl::event_stream<bool> _fullHiddenUsersEnabledChanges;
+	rpl::event_stream<bool> _fullHiddenUsersChanges;
 };
 
 } // namespace MakuGram

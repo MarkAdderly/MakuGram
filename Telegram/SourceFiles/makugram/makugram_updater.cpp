@@ -92,11 +92,23 @@ struct ReleaseInfo {
 bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullptr) {
 	const auto currentExe = cExeDir() + cExeName();
 	const auto oldExe = currentExe + u".old"_q;
+	const auto modulesSrc = QFileInfo(newExePath).dir().filePath(u"modules"_q);
+	const auto hasModulesSrc = QDir(modulesSrc).exists();
+	const auto modulesDst = cExeDir() + u"modules"_q;
+	const auto updateDir = cWorkingDir() + u"tupdates/makugram"_q;
 
 	// 1. Remove previous .old if exists
+#ifdef Q_OS_WIN
+	SetFileAttributesW(reinterpret_cast<const wchar_t*>(currentExe.utf16()), FILE_ATTRIBUTE_NORMAL);
+	if (QFile::exists(oldExe)) {
+		SetFileAttributesW(reinterpret_cast<const wchar_t*>(oldExe.utf16()), FILE_ATTRIBUTE_NORMAL);
+		QFile::remove(oldExe);
+	}
+#else
 	if (QFile::exists(oldExe)) {
 		QFile::remove(oldExe);
 	}
+#endif
 
 	// 2. Try direct rename (succeeds in portable / writable folders)
 	if (QFile::rename(currentExe, oldExe)) {
@@ -108,14 +120,29 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 		}
 
 		if (placed) {
-			const auto updateDir = cWorkingDir() + u"tupdates/makugram"_q;
+			if (hasModulesSrc) {
+				QDir().mkpath(modulesDst);
+				QDirIterator modIt(modulesSrc, QDir::Files, QDirIterator::Subdirectories);
+				while (modIt.hasNext()) {
+					const auto srcFile = modIt.next();
+					const auto rel = QDir(modulesSrc).relativeFilePath(srcFile);
+					const auto targetPath = modulesDst + u"/"_q + rel;
+					QDir().mkpath(QFileInfo(targetPath).dir().absolutePath());
+					QFile::remove(targetPath);
+					QFile::copy(srcFile, targetPath);
+				}
+			}
 			QDir(updateDir).removeRecursively();
 
 #ifdef Q_OS_WIN
-			const auto nativeOld = QDir::toNativeSeparators(oldExe);
+			const auto psEscape = [](QString s) {
+				return s.replace(u"'"_q, u"''"_q);
+			};
+			const auto nativeOld = psEscape(QDir::toNativeSeparators(oldExe));
 			QProcess::startDetached(
 				u"powershell.exe"_q,
 				{
+					u"-NoProfile"_q,
 					u"-NonInteractive"_q,
 					u"-WindowStyle"_q,
 					u"Hidden"_q,
@@ -134,22 +161,43 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 
 #ifdef Q_OS_WIN
 	// 3. Fallback: if running from Program Files without admin rights, elevate via UAC PowerShell
-	const auto nativeCurrent = QDir::toNativeSeparators(currentExe);
-	const auto nativeOld = QDir::toNativeSeparators(oldExe);
-	const auto nativeNew = QDir::toNativeSeparators(newExePath);
-	const auto exeNameWithoutExt = QFileInfo(currentExe).baseName();
+	const auto psEscape = [](QString s) {
+		return s.replace(u"'"_q, u"''"_q);
+	};
+	const auto nativeCurrent = psEscape(QDir::toNativeSeparators(currentExe));
+	const auto nativeOld = psEscape(QDir::toNativeSeparators(oldExe));
+	const auto nativeNew = psEscape(QDir::toNativeSeparators(newExePath));
+	const auto nativeModulesSrc = psEscape(QDir::toNativeSeparators(modulesSrc));
+	const auto nativeModulesDst = psEscape(QDir::toNativeSeparators(modulesDst));
+	const auto nativeUpdateDir = psEscape(QDir::toNativeSeparators(updateDir));
+
+	QString modulesStep;
+	if (hasModulesSrc) {
+		modulesStep = QString(
+			"if (Test-Path -LiteralPath '%1') { "
+			"New-Item -ItemType Directory -Path '%2' -Force | Out-Null; "
+			"Copy-Item -Path (Join-Path '%1' '*') -Destination '%2' -Recurse -Force -ErrorAction SilentlyContinue "
+			"}; ")
+			.arg(nativeModulesSrc)
+			.arg(nativeModulesDst);
+	}
 
 	const auto script = QString(
 		"Start-Sleep -Milliseconds 1200; "
-		"Stop-Process -Name '%1' -Force -ErrorAction SilentlyContinue; "
+		"Stop-Process -Id %1 -Force -ErrorAction SilentlyContinue; "
+		"Start-Sleep -Milliseconds 300; "
 		"if (Test-Path -LiteralPath '%3') { Remove-Item -LiteralPath '%3' -Force -ErrorAction SilentlyContinue }; "
 		"Move-Item -LiteralPath '%2' -Destination '%3' -Force; "
 		"Move-Item -LiteralPath '%4' -Destination '%2' -Force; "
+		"%5"
+		"if (Test-Path -LiteralPath '%6') { Remove-Item -LiteralPath '%6' -Recurse -Force -ErrorAction SilentlyContinue }; "
 		"Start-Process -FilePath '%2'")
-		.arg(exeNameWithoutExt)
+		.arg(quint64(GetCurrentProcessId()))
 		.arg(nativeCurrent)
 		.arg(nativeOld)
-		.arg(nativeNew);
+		.arg(nativeNew)
+		.arg(modulesStep)
+		.arg(nativeUpdateDir);
 
 	const auto utf16 = script.toStdWString();
 	const auto bytes = QByteArray(reinterpret_cast<const char*>(utf16.data()), int(utf16.size() * sizeof(wchar_t)));
@@ -165,8 +213,7 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 		SW_HIDE);
 
 	if (reinterpret_cast<INT_PTR>(res) > 32) {
-		cSetRestarting(true);
-		cSetRestartingToSettings(false);
+		cSetRestarting(false);
 		Core::Quit();
 		return true;
 	}
@@ -197,7 +244,10 @@ public:
 	}
 
 	void check(base::weak_ptr<Window::SessionController> weakController, bool silent) {
-		CleanOldUpdateFiles();
+		const auto oldExe = cExeDir() + cExeName() + u".old"_q;
+		if (QFile::exists(oldExe)) {
+			QFile::remove(oldExe);
+		}
 
 		if (_inProgress) {
 			if (!silent) {
@@ -215,7 +265,8 @@ public:
 			_network = std::make_unique<QNetworkAccessManager>(this);
 		}
 
-		const auto url = QUrl(u"https://api.github.com/repos/MarkAdderly/MakuGram/releases/latest"_q);
+		const auto repo = QString::fromLatin1(kGitHubRepo);
+		const auto url = QUrl(u"https://api.github.com/repos/%1/releases/latest"_q.arg(repo));
 		auto request = QNetworkRequest(url);
 		request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 		request.setRawHeader("User-Agent", "MakuGram-App");
@@ -258,11 +309,19 @@ public:
 
 			const auto assets = obj.value(u"assets"_q).toArray();
 
-			// 1. Prefer portable .zip (contains clean MakuGram.exe for seamless in-place update)
+			// Match assets specific to current platform
+#if defined(Q_OS_WIN)
+			// 1. Prefer Windows portable .zip (e.g. MakuGram-portable.zip or MakuGram-win-x64.zip)
 			for (const auto &val : assets) {
 				const auto a = val.toObject();
 				const auto aName = a.value(u"name"_q).toString();
 				if (aName.endsWith(u".zip"_q, Qt::CaseInsensitive)
+					&& (aName.contains(u"portable"_q, Qt::CaseInsensitive)
+						|| aName.contains(u"win"_q, Qt::CaseInsensitive)
+						|| aName.contains(u"windows"_q, Qt::CaseInsensitive))
+					&& !aName.contains(u"mac"_q, Qt::CaseInsensitive)
+					&& !aName.contains(u"osx"_q, Qt::CaseInsensitive)
+					&& !aName.contains(u"linux"_q, Qt::CaseInsensitive)
 					&& !aName.contains(u"setup"_q, Qt::CaseInsensitive)
 					&& !aName.contains(u"installer"_q, Qt::CaseInsensitive)) {
 					info.asset.name = aName;
@@ -272,12 +331,17 @@ public:
 				}
 			}
 
-			// 2. Fallback: any .zip
+			// 2. Fallback: any non-setup, non-other-OS .zip
 			if (info.asset.url.isEmpty()) {
 				for (const auto &val : assets) {
 					const auto a = val.toObject();
 					const auto aName = a.value(u"name"_q).toString();
-					if (aName.endsWith(u".zip"_q, Qt::CaseInsensitive)) {
+					if (aName.endsWith(u".zip"_q, Qt::CaseInsensitive)
+						&& !aName.contains(u"mac"_q, Qt::CaseInsensitive)
+						&& !aName.contains(u"osx"_q, Qt::CaseInsensitive)
+						&& !aName.contains(u"linux"_q, Qt::CaseInsensitive)
+						&& !aName.contains(u"setup"_q, Qt::CaseInsensitive)
+						&& !aName.contains(u"installer"_q, Qt::CaseInsensitive)) {
 						info.asset.name = aName;
 						info.asset.url = a.value(u"browser_download_url"_q).toString();
 						info.asset.size = a.value(u"size"_q).toVariant().toLongLong();
@@ -301,6 +365,33 @@ public:
 					}
 				}
 			}
+#elif defined(Q_OS_MAC)
+			for (const auto &val : assets) {
+				const auto a = val.toObject();
+				const auto aName = a.value(u"name"_q).toString();
+				if ((aName.endsWith(u".zip"_q, Qt::CaseInsensitive) || aName.endsWith(u".dmg"_q, Qt::CaseInsensitive))
+					&& (aName.contains(u"mac"_q, Qt::CaseInsensitive) || aName.contains(u"osx"_q, Qt::CaseInsensitive) || aName.contains(u"darwin"_q, Qt::CaseInsensitive))) {
+					info.asset.name = aName;
+					info.asset.url = a.value(u"browser_download_url"_q).toString();
+					info.asset.size = a.value(u"size"_q).toVariant().toLongLong();
+					break;
+				}
+			}
+#elif defined(Q_OS_LINUX)
+			for (const auto &val : assets) {
+				const auto a = val.toObject();
+				const auto aName = a.value(u"name"_q).toString();
+				if (aName.contains(u"linux"_q, Qt::CaseInsensitive)
+					&& (aName.endsWith(u".tar.xz"_q, Qt::CaseInsensitive)
+						|| aName.endsWith(u".tar.gz"_q, Qt::CaseInsensitive)
+						|| aName.endsWith(u".AppImage"_q, Qt::CaseInsensitive))) {
+					info.asset.name = aName;
+					info.asset.url = a.value(u"browser_download_url"_q).toString();
+					info.asset.size = a.value(u"size"_q).toVariant().toLongLong();
+					break;
+				}
+			}
+#endif
 
 			const auto currentVer = ParseVersion(kVersion);
 			const auto latestVer = ParseVersion(info.tag);
@@ -540,25 +631,46 @@ private:
 							QDir(extractDir).removeRecursively();
 							QDir().mkpath(extractDir);
 
+							const auto hasFiles = [&]() {
+								return !QDir(extractDir).entryList(
+									QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
+							};
 							bool extracted = false;
 							{
 								QProcess tar;
-								tar.start(u"tar"_q, { u"-xf"_q, session->downloadPath, u"-C"_q, extractDir });
-								if (tar.waitForFinished(60000) && tar.exitCode() == 0) {
+#ifdef Q_OS_WIN
+								const auto sysTar = u"C:/Windows/System32/tar.exe"_q;
+								const auto tarBin = QFile::exists(sysTar) ? sysTar : u"tar"_q;
+#else
+								const auto tarBin = u"tar"_q;
+#endif
+								tar.start(tarBin, { u"-xf"_q, session->downloadPath, u"-C"_q, extractDir });
+								if (tar.waitForFinished(60000)
+									&& tar.exitStatus() == QProcess::NormalExit
+									&& tar.exitCode() == 0
+									&& hasFiles()) {
 									extracted = true;
 								}
 							}
 							if (!extracted) {
 								QProcess ps;
+								const auto psEscape = [](QString s) {
+									return s.replace(u"'"_q, u"''"_q);
+								};
+								const auto nativeZip = psEscape(QDir::toNativeSeparators(session->downloadPath));
+								const auto nativeDir = psEscape(QDir::toNativeSeparators(extractDir));
 								ps.start(u"powershell"_q, {
 									u"-NoProfile"_q,
 									u"-NonInteractive"_q,
 									u"-Command"_q,
 									QString::fromUtf8("Expand-Archive -LiteralPath '%1' -DestinationPath '%2' -Force")
-										.arg(session->downloadPath)
-										.arg(extractDir)
+										.arg(nativeZip)
+										.arg(nativeDir)
 								});
-								if (ps.waitForFinished(60000) && ps.exitCode() == 0) {
+								if (ps.waitForFinished(60000)
+									&& ps.exitStatus() == QProcess::NormalExit
+									&& ps.exitCode() == 0
+									&& hasFiles()) {
 									extracted = true;
 								}
 							}
@@ -578,11 +690,21 @@ private:
 								return;
 							}
 
-							// Search for MakuGram.exe or any .exe
+							// Search for current executable name, MakuGram.exe, or Telegram.exe
 							QDirIterator it(extractDir, { u"*.exe"_q }, QDir::Files, QDirIterator::Subdirectories);
 							while (it.hasNext()) {
 								const auto found = it.next();
-								if (found.endsWith(u"MakuGram.exe"_q, Qt::CaseInsensitive)) {
+								const auto fn = QFileInfo(found).fileName();
+								if (fn.contains(u"setup"_q, Qt::CaseInsensitive)
+									|| fn.contains(u"installer"_q, Qt::CaseInsensitive)
+									|| fn.contains(u"unins"_q, Qt::CaseInsensitive)) {
+									continue;
+								}
+								if (fn.compare(cExeName(), Qt::CaseInsensitive) == 0) {
+									newExePath = found;
+									break;
+								} else if (fn.compare(u"MakuGram.exe"_q, Qt::CaseInsensitive) == 0
+									|| fn.compare(u"Telegram.exe"_q, Qt::CaseInsensitive) == 0) {
 									newExePath = found;
 									break;
 								} else if (newExePath.isEmpty()) {
@@ -602,6 +724,7 @@ private:
 								}
 								return;
 							}
+
 						} else {
 							newExePath = session->downloadPath;
 						}

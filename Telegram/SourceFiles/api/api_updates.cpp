@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_updates.h"
 
+#include "makugram/makugram_settings.h"
+
 #include "api/api_authorizations.h"
 #include "api/api_chat_participants.h"
 #include "api/api_global_privacy.h"
@@ -276,6 +278,11 @@ Updates::Updates(not_null<Main::Session*> session)
 	session->account().mtpNewSessionCreated(
 	) | rpl::on_next([=] {
 		mtpNewSessionCreated();
+	}, _lifetime);
+
+	MakuGram::Settings::instance().ghostHideOnlineChanges(
+	) | rpl::on_next([=](bool) {
+		updateOnline(crl::now());
 	}, _lifetime);
 
 	api().request(MTPupdates_GetState(
@@ -1084,6 +1091,9 @@ void Updates::updateOnline(crl::time lastNonIdleTime, bool gotOtherOffline) {
 
 	const auto &config = _session->serverConfig();
 	bool isOnline = Core::App().hasActiveWindow(&session());
+	if (MakuGram::Settings::instance().ghostHideOnline()) {
+		isOnline = false;
+	}
 	int updateIn = config.onlineUpdatePeriod;
 	Assert(updateIn >= 0);
 	if (isOnline) {

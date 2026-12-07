@@ -211,6 +211,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
+#include "makugram/makugram_ban_tools.h"
 #include "webrtc/webrtc_environment.h"
 #include "window/notifications_manager.h"
 #include "window/window_adaptive.h"
@@ -1187,6 +1188,16 @@ HistoryWidget::HistoryWidget(
 	_topBar->deleteSelectionRequest(
 	) | rpl::on_next([=] {
 		confirmDeleteSelected();
+	}, _topBar->lifetime());
+	_topBar->banSelectionRequest(
+	) | rpl::on_next([=] {
+		if (_list) {
+			MakuGram::ConfirmBanMessageSenders(
+				controller,
+				&session(),
+				_list->getSelectedItems(),
+				crl::guard(this, [=] { clearSelected(); }));
+		}
 	}, _topBar->lifetime());
 	_topBar->clearSelectionRequest(
 	) | rpl::on_next([=] {

@@ -88,6 +88,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_components.h"
 #include "history/history_item_helpers.h"
 #include "history/history_item_text.h"
+#include "makugram/makugram_ban_tools.h"
 #include "history/history_widget.h"
 #include "info/statistics/info_statistics_widget.h"
 #include "info/info_memento.h"
@@ -5355,6 +5356,9 @@ auto HistoryInner::getSelectionState() const
 		}
 		if (item->allowsForward()) {
 			++result.canForwardCount;
+		}
+		if (MakuGram::CanBanMessageAuthor(item)) {
+			++result.canBanCount;
 		}
 	}
 	result.textSelected = (hasSelectedText()

@@ -1,78 +1,46 @@
-# [MakuGram] – Telegram Fork for Windows (I didn't fill this yet)
+# MakuGram — Telegram Desktop Fork for Windows
 
-This is the complete source code and the build instructions for the official [Telegram][telegram] messenger desktop client, based on the [Telegram API][telegram_api] and the [MTProto][telegram_proto] secure protocol.
+**MakuGram** — форк официального клиента **Telegram Desktop** (на базе **v7.5.1**) для Windows с расширенными возможностями модерации, приватности, режимом невидимки (Ghost Mode) и скрытием пользователей.
 
-[![Version](https://badge.fury.io/gh/telegramdesktop%2Ftdesktop.svg)](https://github.com/telegramdesktop/tdesktop/releases)
-[![Build Status](https://github.com/telegramdesktop/tdesktop/workflows/Windows./badge.svg)](https://github.com/telegramdesktop/tdesktop/actions)
-[![Build Status](https://github.com/telegramdesktop/tdesktop/workflows/MacOS./badge.svg)](https://github.com/telegramdesktop/tdesktop/actions)
-[![Build Status](https://github.com/telegramdesktop/tdesktop/workflows/Linux./badge.svg)](https://github.com/telegramdesktop/tdesktop/actions)
-[![Built with Depot](https://img.shields.io/badge/Built%20with-Depot.dev-46A75A)](https://depot.dev)
+---
 
-[![Preview of Telegram Desktop][preview_image]][preview_image_url]
+## Авторы и благодарности
 
-The source code is published under GPLv3 with OpenSSL exception, the license is available [here][license].
+* **Автор проекта:** [Mark Adderly](https://github.com/MarkAdderly) — [Telegram](https://t.me/adderly324) · [YouTube](https://youtube.com/@makuadarii) · [Boosty](https://boosty.to/adderly)
+* **Отдельная благодарность (Credits):** [pon4ikisdonut](https://github.com/pon4ikisdonut/MakuGram) ([Telegram](https://t.me/pon4ikisdonut)) — за реализацию и вклад в Ghost Mode, систему скрытия пользователей, инструменты массового бана, улучшения автоапдейтера, оптимизации и локализации.
 
-## Supported systems
+---
 
-The latest version is available for
-* [Windows 7 and above (64 bit)]
+## Основные возможности
 
-## Third-party
+### Режим невидимки (Ghost Mode)
+* **Не передавать статус «В сети»** — собеседники всегда видят «был(а) недавно», даже при активном окне и отправке сообщений.
+* **Не отмечать сообщения прочитанными** — сообщения, голосовые и видеокружки остаются непрочитанными/непрослушанными на сервере.
+* **Скрытие набора текста** — не отправляет статус печати, выбора стикера или записи голосового/видео.
+* **Анонимный просмотр историй** — просмотр сторис без попадания в список зрителей.
 
-* Qt 6 ([LGPL](http://doc.qt.io/qt-6/lgpl.html)) and Qt 5.15 ([LGPL](http://doc.qt.io/qt-5/lgpl.html)) slightly patched
-* OpenSSL 3.2.1 ([Apache License 2.0](https://openssl-library.org/source/license/apache-license-2.0.txt))
-* WebRTC ([New BSD License](https://github.com/desktop-app/tg_owt/blob/master/LICENSE))
-* zlib ([zlib License](http://www.zlib.net/zlib_license.html))
-* LZMA SDK 9.20 ([public domain](http://www.7-zip.org/sdk.html))
-* liblzma ([public domain](http://tukaani.org/xz/))
-* Google Breakpad ([License](https://chromium.googlesource.com/breakpad/breakpad/+/master/LICENSE))
-* Google Crashpad ([Apache License 2.0](https://chromium.googlesource.com/crashpad/crashpad/+/master/LICENSE))
-* GYP ([BSD License](https://github.com/bnoordhuis/gyp/blob/master/LICENSE))
-* Ninja ([Apache License 2.0](https://github.com/ninja-build/ninja/blob/master/COPYING))
-* OpenAL Soft ([LGPL](https://github.com/kcat/openal-soft/blob/master/COPYING))
-* Opus codec ([BSD License](http://www.opus-codec.org/license/))
-* FFmpeg ([LGPL](https://www.ffmpeg.org/legal.html))
-* Guideline Support Library ([MIT License](https://github.com/Microsoft/GSL/blob/master/LICENSE))
-* Range-v3 ([Boost License](https://github.com/ericniebler/range-v3/blob/master/LICENSE.txt))
-* Open Sans font ([Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0.html))
-* Vazirmatn font ([SIL Open Font License 1.1](https://github.com/rastikerdar/vazirmatn/blob/master/OFL.txt))
-* Emoji alpha codes ([MIT License](https://github.com/emojione/emojione/blob/master/extras/alpha-codes/LICENSE.md))
-* xxHash ([BSD License](https://github.com/Cyan4973/xxHash/blob/dev/LICENSE))
-* QR Code generator ([MIT License](https://github.com/nayuki/QR-Code-generator#license))
-* CMake ([New BSD License](https://github.com/Kitware/CMake/blob/master/Copyright.txt))
-* Hunspell ([LGPL](https://github.com/hunspell/hunspell/blob/master/COPYING.LESSER))
-* zxcvbn-c ([MIT License](https://github.com/tsyrogit/zxcvbn-c/blob/master/LICENSE.txt))
-* twidget ([BSD 3-Clause License](https://github.com/TelegramMessenger/twidget/blob/main/LICENSE))
-* litehtml ([BSD 3-Clause License](https://github.com/litehtml/litehtml/blob/master/LICENSE))
-* Gumbo ([Apache License 2.0](https://github.com/google/gumbo-parser/blob/master/COPYING))
-* QuickJS-ng ([MIT License](https://github.com/quickjs-ng/quickjs/blob/master/LICENSE))
-* FrequencyWords by Hermit Dave ([Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/))
+### Скрытие пользователей (без блокировки в Telegram)
+* **Скрытые пользователи (маска и спойлер):** заменяет имя на «Скрытый пользователь», скрывает аватарку, прячет текст, медиа и упоминания под спойлер, глушит уведомления.
+* **Полное скрытие (исчезновение):** полностью убирает выбранных пользователей из списка чатов, сообщений, ответов, поиска, списка участников и статусов набора.
+* Удобное управление из контекстного меню и через карточки с датой добавления в настройках.
 
-## Build instructions
+### Модерация и профиль
+* **Массовый бан авторов выделенных сообщений без удаления сообщений** — кнопка бана в шапке при выделении сообщений и в контекстном меню (с безопасной очередью).
+* **Быстрый бан в заявках** и кнопки **«Принять всех» / «Отклонить всех»**.
+* **Бейдж «Новичок»** с настраиваемым сроком пребывания в чате (в днях).
+* **Локальный спам-фильтр** с поддержкой масок `*` и исключения из поиска.
+* **Числовой ID и примерная дата регистрации** в профиле + **автообновление счётчика подписчиков канала (каждые 10 сек)**.
+* **Снятие ограничений на копирование и скриншоты** в защищённых чатах и каналах.
 
-* [Windows (32-bit and 64-bit)][win]
+### Медиа, интерфейс и автообновление
+* **Автоматический апдейтер** прямо из GitHub Releases с бесшовной подменой бинарника на лету и поддержкой UAC.
+* **Режим стримера** (размытие аватарок с кешированием, скрытие номеров телефонов и ID).
+* **Конвертер валют**, **компактный список чатов**, **пересылка без автора**, **лимит выделения до 1000 сообщений**, **регулировка громкости колёсиком**, **отправка фото в HD по умолчанию**, **кнопка «Только непрочитанные»**.
 
-[//]: # (LINKS)
-[telegram]: https://telegram.org
-[telegram_desktop]: https://desktop.telegram.org
-[telegram_api]: https://core.telegram.org
-[telegram_proto]: https://core.telegram.org/mtproto
-[license]: LICENSE
-[win]: docs/building-win.md
-[mac]: docs/building-mac.md
-[linux]: docs/building-linux.md
-[preview_image]: https://github.com/telegramdesktop/tdesktop/blob/dev/docs/assets/preview.png "Preview of Telegram Desktop"
-[preview_image_url]: https://raw.githubusercontent.com/telegramdesktop/tdesktop/dev/docs/assets/preview.png
+---
 
-## Thanks to
+## Сборка и лицензия
 
-<a href="https://depot.dev">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://depot.dev/assets/brand/1693758816/depot-logo-horizontal-on-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://depot.dev/assets/brand/1693758816/depot-logo-horizontal-on-light.svg">
-    <img alt="Depot" src="https://depot.dev/assets/brand/1693758816/depot-logo-horizontal-on-light.svg" width="150">
-  </picture>
-</a>
+Инструкции по сборке под Windows: [docs/building-win.md](docs/building-win.md)
 
-CI infrastructure sponsored by [Depot](https://depot.dev) — fast GitHub Actions runners.
-
+Распространяется под лицензией **GNU General Public License v3.0 с исключением OpenSSL** ([LICENSE](LICENSE)).

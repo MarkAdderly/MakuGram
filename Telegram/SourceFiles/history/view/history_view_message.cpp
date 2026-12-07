@@ -1622,7 +1622,8 @@ QSize Message::performCountOptimalSize() {
 				const auto &name = from
 					? _fromName
 					: item->displayHiddenSenderInfo()->nameText();
-				const auto isNewbie = MakuGram::Settings::instance().showNewbieBadge()
+				const auto isNewbie = !MakuGram::Settings::instance().isUserHidden(from)
+					&& MakuGram::Settings::instance().showNewbieBadge()
 					&& from
 					&& from->isUser()
 					&& MakuGram::IsNewbieInChat(history()->peer, from->asUser());
@@ -2600,6 +2601,23 @@ void Message::paintFromName(
 		}
 		return &info->nameText();
 	}();
+	const auto isNewbie = !MakuGram::Settings::instance().isUserHidden(from)
+		&& MakuGram::Settings::instance().showNewbieBadge()
+		&& from
+		&& from->isUser()
+		&& MakuGram::IsNewbieInChat(history()->peer, from->asUser());
+	const auto newbieText = isNewbie
+		? MakuGram::Tr::Get(QString::fromUtf8("[Новичок] "), u"[Newbie] "_q)
+		: QString();
+	const auto newbieWidth = isNewbie ? st::msgNameFont->width(newbieText) : 0;
+	if (newbieWidth > 0 && availableWidth > newbieWidth) {
+		static const auto kNewbieYellow = QColor(235, 170, 25);
+		p.setFont(st::msgNameFont);
+		p.setPen(kNewbieYellow);
+		p.drawText(availableLeft, trect.top() + st::msgNameFont->ascent, newbieText);
+		availableLeft += newbieWidth;
+		availableWidth -= newbieWidth;
+	}
 	const auto statusWidth = _fromNameStatus
 		? st::dialogsPremiumIcon.icon.width()
 		: 0;
@@ -2650,20 +2668,7 @@ void Message::paintFromName(
 			st::dialogsPremiumIcon.icon.paint(p, x, y, width(), color);
 		}
 	}
-	const auto isNewbie = MakuGram::Settings::instance().showNewbieBadge()
-		&& from
-		&& from->isUser()
-		&& MakuGram::IsNewbieInChat(history()->peer, from->asUser());
-	const auto kNewbieText = MakuGram::Tr::Get(QString::fromUtf8("[Новичок] "), u"[Newbie] "_q);
-	const auto newbieWidth = isNewbie ? st::msgNameFont->width(kNewbieText) : 0;
-	if (newbieWidth > 0 && availableWidth > newbieWidth) {
-		static const auto kNewbieYellow = QColor(235, 170, 25);
-		p.setFont(st::msgNameFont);
-		p.setPen(kNewbieYellow);
-		p.drawText(availableLeft, trect.top() + st::msgNameFont->ascent, kNewbieText);
-		availableLeft += newbieWidth;
-		availableWidth -= newbieWidth;
-	}
+
 	p.setFont(st::msgNameFont);
 	p.setPen(nameFg);
 	const auto nameLinkHandler = fromLink();
@@ -4355,6 +4360,25 @@ bool Message::getStateFromName(
 			}
 		}();
 
+		const auto isNewbie = !MakuGram::Settings::instance().isUserHidden(from)
+			&& MakuGram::Settings::instance().showNewbieBadge()
+			&& from
+			&& from->isUser()
+			&& MakuGram::IsNewbieInChat(history()->peer, from->asUser());
+		const auto newbieText = isNewbie
+			? MakuGram::Tr::Get(QString::fromUtf8("[Новичок] "), u"[Newbie] "_q)
+			: QString();
+		const auto newbieWidth = isNewbie ? st::msgNameFont->width(newbieText) : 0;
+		if (newbieWidth > 0 && availableWidth > newbieWidth) {
+			if (point.x() >= availableLeft && point.x() < availableLeft + newbieWidth) {
+				outResult->link = fromLink();
+				recordLinkRipplePoint(point, trect.topLeft());
+				_fromLinkRipplePointSet = 1;
+				return true;
+			}
+			availableLeft += newbieWidth;
+			availableWidth -= newbieWidth;
+		}
 		const auto statusWidth = (from && _fromNameStatus)
 			? st::dialogsPremiumIcon.icon.width()
 			: 0;
@@ -4386,29 +4410,17 @@ bool Message::getStateFromName(
 				return true;
 			}
 		}
-		const auto isNewbie = MakuGram::Settings::instance().showNewbieBadge()
-			&& from
-			&& from->isUser()
-			&& MakuGram::IsNewbieInChat(history()->peer, from->asUser());
-		const auto kNewbieText = MakuGram::Tr::Get(QString::fromUtf8("[Новичок] "), u"[Newbie] "_q);
-		const auto newbieWidth = isNewbie ? st::msgNameFont->width(kNewbieText) : 0;
-		if (newbieWidth > 0 && availableWidth > newbieWidth) {
-			if (point.x() >= availableLeft && point.x() < availableLeft + newbieWidth) {
+
+		if (point.x() >= availableLeft
+			&& point.x() < availableLeft + availableWidth
+			&& point.x() < availableLeft + nameWidth) {
+			if (!MakuGram::Settings::instance().isUserHidden(from)) {
 				outResult->link = fromLink();
 				recordLinkRipplePoint(point, trect.topLeft());
 				_fromLinkRipplePointSet = 1;
 				return true;
 			}
-			availableLeft += newbieWidth;
-			availableWidth -= newbieWidth;
-		}
-		if (point.x() >= availableLeft
-			&& point.x() < availableLeft + availableWidth
-			&& point.x() < availableLeft + nameWidth) {
-			outResult->link = fromLink();
-			recordLinkRipplePoint(point, trect.topLeft());
-			_fromLinkRipplePointSet = 1;
-			return true;
+			return false;
 		}
 
 		const auto skipWidth = nameWidth
@@ -5595,6 +5607,18 @@ void Message::validateFromNameText(PeerData *from) const {
 		clearStatus();
 		return;
 	}
+	if (MakuGram::Settings::instance().isUserHidden(from)) {
+		const auto hiddenName = MakuGram::Tr::Get(
+			QString::fromUtf8("Скрытый пользователь"),
+			u"Hidden User"_q);
+		_fromName.setText(
+			st::msgNameStyle,
+			hiddenName,
+			Ui::NameTextOptions());
+		_fromNameVersion = 0;
+		clearStatus();
+		return;
+	}
 	const auto version = from->nameVersion();
 	if (_fromNameVersion < version) {
 		_fromNameVersion = version;
@@ -6512,7 +6536,8 @@ void Message::fromNameUpdated(int width) const {
 	if (!via && !guestChat) {
 		return;
 	}
-	const auto isNewbie = MakuGram::Settings::instance().showNewbieBadge()
+	const auto isNewbie = !MakuGram::Settings::instance().isUserHidden(from)
+		&& MakuGram::Settings::instance().showNewbieBadge()
 		&& from
 		&& from->isUser()
 		&& MakuGram::IsNewbieInChat(history()->peer, from->asUser());

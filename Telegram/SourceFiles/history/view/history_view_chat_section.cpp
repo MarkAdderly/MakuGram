@@ -86,6 +86,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_components.h"
 #include "history/history_item_helpers.h" // GetErrorForSending.
 #include "history/history_item_reply_markup.h"
+#include "makugram/makugram_ban_tools.h"
 #include "history/history_view_pull_to_next_channel.h"
 #include "history/history_view_pull_to_next_channel.h"
 #include "info/profile/info_profile_values.h"
@@ -507,6 +508,22 @@ ChatWidget::ChatWidget(
 	_topBar->deleteSelectionRequest(
 	) | rpl::on_next([=] {
 		confirmDeleteSelected();
+	}, _topBar->lifetime());
+	_topBar->banSelectionRequest(
+	) | rpl::on_next([=] {
+		if (_inner) {
+			const auto selected = _inner->getSelectedItems();
+			auto ids = MessageIdsList();
+			ids.reserve(selected.size());
+			for (const auto &s : selected) {
+				ids.push_back(s.msgId);
+			}
+			MakuGram::ConfirmBanMessageSenders(
+				controller,
+				&session(),
+				ids,
+				crl::guard(this, [=] { clearSelected(); }));
+		}
 	}, _topBar->lifetime());
 	_topBar->forwardSelectionRequest(
 	) | rpl::on_next([=] {
@@ -5466,12 +5483,18 @@ bool ChatWidget::listIsLessInOrder(
 void ChatWidget::listSelectionChanged(SelectedItems &&items) {
 	HistoryView::TopBarWidget::SelectedState state;
 	state.count = items.size();
+	const auto owner = &session().data();
 	for (const auto &item : items) {
 		if (item.canDelete) {
 			++state.canDeleteCount;
 		}
 		if (item.canForward) {
 			++state.canForwardCount;
+		}
+		if (const auto msg = owner->message(item.msgId)) {
+			if (MakuGram::CanBanMessageAuthor(msg)) {
+				++state.canBanCount;
+			}
 		}
 	}
 	_topBar->showSelected(state);

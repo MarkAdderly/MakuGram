@@ -8,6 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_actions.h"
 #include "makugram/makugram_settings.h"
 #include "makugram/makugram_details.h"
+#include "makugram/makugram_lang.h"
+#include "base/timer.h"
 
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_participants.h"
@@ -301,7 +303,7 @@ void SetupAboutPeerIdDrag(
 			}
 			void onClick(ClickContext context) const override {
 				QGuiApplication::clipboard()->setText(_id);
-				Ui::Toast::Show(QString::fromUtf8("ID скопирован: ") + _id);
+				Ui::Toast::Show(MakuGram::Tr::Get(QString::fromUtf8("ID скопирован: "), u"ID copied: "_q) + _id);
 			}
 			QString dragText() const override {
 				return _id;
@@ -3459,6 +3461,17 @@ object_ptr<Ui::RpWidget> SetupChannelMembersAndManage(
 		admins,
 		st::menuIconAdmin,
 		st::infoChannelAdminsIconPosition);
+
+	const auto resultRaw = result.data();
+	const auto subscriberRefreshTimer = resultRaw->lifetime().make_state<base::Timer>([=] {
+		if (MakuGram::Settings::instance().autoRefreshChannelSubscribers()
+			&& resultRaw->isVisible()
+			&& (!channel->lastFullUpdate()
+				|| (crl::now() - channel->lastFullUpdate() >= 9500))) {
+			channel->updateFullForced();
+		}
+	});
+	subscriberRefreshTimer->callEach(10000);
 
 	const auto canViewBalance = false
 		|| (channel->flags() & ChannelDataFlag::CanViewRevenue)
