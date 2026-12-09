@@ -20,9 +20,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "ui/effects/animations.h"
 #include "ui/text/text_options.h"
-#include "ui/painter.h"
 
 #include "styles/style_dialogs.h"
+
+#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {
@@ -149,7 +150,7 @@ bool SendActionPainter::updateNeedsAnimating(
 }
 
 bool SendActionPainter::paint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int availableWidth,
