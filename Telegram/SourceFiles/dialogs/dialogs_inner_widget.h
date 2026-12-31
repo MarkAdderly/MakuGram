@@ -202,6 +202,7 @@ public:
 		return _st;
 	}
 	[[nodiscard]] bool hasFilteredResults() const;
+	[[nodiscard]] bool searchResultsDropped() const;
 
 	void searchRequested(bool loading);
 	void applySearchState(SearchState state);
@@ -850,6 +851,7 @@ private:
 
 	bool _searchLoading = false;
 	bool _searchWaiting = false;
+	bool _searchResultsDropped = false;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
